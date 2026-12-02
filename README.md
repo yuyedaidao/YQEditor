@@ -1,0 +1,143 @@
+# YQEditView
+
+开源 iOS 富文本编辑器 SDK，目标是把 iPhone「备忘录」的编辑体验复刻成一个可直接接入的 Swift Package。
+
+SDK 只负责**编辑**：文档以 `NSAttributedString` 形式进出，存哪里、怎么同步、要不要多设备，由接入方决定。
+
+## 能力
+
+- **五种段落样式**：标题、小标题、副标题、正文、等宽样式，随 Dynamic Type 缩放。
+- **四类列表**：项目符号、短划线、编号（自动延续编号）、核对清单（点击圆点勾选，勾选后加删除线并淡化）。
+- **五种行内强调**：粗体、斜体、下划线、删除线、高亮标记。
+- **缩进**：0…5 级。
+- **图文混排**：插入图片后独占一个段落，拖拽四角等比缩放，可删除；插入时按长边 2048 降采样。
+- **随键盘弹出的格式工具条**：样式、强调、缩进、插图、撤销重做，状态跟随光标位置实时联动。
+- **撤销 / 重做**：接入系统 `UndoManager`，支持摇一摇撤销。
+- **中文输入法友好**：组合输入期间不打断候选，不丢字。
+
+## 环境要求
+
+- iOS 26.0+，仅 iPhone
+- Swift 6，Xcode 26 及以上（TextKit 2）
+
+## 接入
+
+仓库内自带本地包：`Packages/NotesRichTextEditor`。
+
+在 Xcode 里 `File > Add Package Dependencies… > Add Local…` 选择该目录，或直接写进 `Package.swift`：
+
+```swift
+dependencies: [
+    .package(path: "../YQEditView/Packages/NotesRichTextEditor")
+],
+targets: [
+    .target(name: "YourFeature", dependencies: ["NotesRichTextEditor"])
+]
+```
+
+## 最小示例
+
+```swift
+import SwiftUI
+import PhotosUI
+import NotesRichTextEditor
+
+struct MyEditor: View {
+    @State private var text = NSAttributedString(string: "开始写点什么")
+    @State private var pendingImage: UIImage?
+    @State private var pickerItem: PhotosPickerItem?
+    @State private var isPickerPresented = false
+
+    var body: some View {
+        RichEditorView(
+            attributedText: $text,
+            imageToInsert: $pendingImage,
+            onInsertImageRequest: { isPickerPresented = true }
+        )
+        .photosPicker(isPresented: $isPickerPresented, selection: $pickerItem, matching: .images)
+        .onChange(of: pickerItem) { _, item in
+            Task {
+                pendingImage = try await item?.loadTransferable(type: Data.self).flatMap(UIImage.init(data:))
+            }
+        }
+    }
+}
+```
+
+`RichEditorView` 的参数：
+
+| 参数 | 说明 |
+| --- | --- |
+| `attributedText` | 文档内容双向绑定，编辑后回传最新值 |
+| `theme` | 字形、配色、缩进步长、图片默认宽度，默认 `EditorTheme.notes` |
+| `imageToInsert` | 想插入图片时把 `UIImage` 放进这个绑定，编辑器消费后自动置空；不传则不显示插入按钮 |
+| `onInsertImageRequest` | 用户点工具条图片按钮时的回调，由你弹相册 |
+
+需要更细的控制时可以直接用内核：
+
+```swift
+let session = TextEditingSession(text: NSAttributedString(string: "正文"))
+session.setTextStyle(.heading, in: NSRange(location: 0, length: 2))
+session.setList(.checklist, in: NSRange(location: 0, length: 2))
+session.setList(.numbered, in: NSRange(location: 0, length: 2))
+session.toggleEmphasis(.highlight, in: NSRange(location: 0, length: 2))
+session.indent(delta: 1, in: NSRange(location: 0, length: 2))
+session.insertImage(uiImage, at: session.text.length)
+
+let view = RichEditorTextView(theme: .notes)
+view.setDocument(session.text)
+```
+
+## 持久化
+
+SDK 不做 IO，但给了往返辅助：
+
+```swift
+let data = try RichTextDocument.data(from: attributedText)      // 存这里
+let restored = try RichTextDocument.attributedString(from: data) // 读回来
+```
+
+存储格式是二进制 plist 容器：RTFD 本体 + 段落样式表。RTFD 只保留系统认识的行内属性与图片，段落样式由 SDK 自己补一遍，所以读回来样式和图片都不会丢。想换成自己的格式也可以，直接序列化 `NSAttributedString` 的行内属性 + `RichTextAttribute.paragraphStyle` 即可。
+
+## 目录结构
+
+```
+YQEditView.xcodeproj         Demo 工程
+Demo/                        单页编辑器 Demo
+Packages/NotesRichTextEditor/
+  Sources/NotesRichTextEditor/
+    Public/                  RichEditorView、EditorCommand
+    Model/                   ParagraphStyle、EditorTheme、ParagraphEditing（纯函数）
+    Core/                    TextEditingSession（编辑内核）
+    Layout/                  附件、图片降采样、缩放视图
+    Views/                   RichEditorTextView、FormatToolbar
+  Tests/NotesRichTextEditorTests/
+```
+
+编辑内核 `TextEditingSession` 与 `ParagraphEditing` 是纯逻辑，不依赖视图；视图层只做「把触摸与键盘事件翻译成内核调用 + 把结果渲染出来」。
+
+## 开发
+
+```bash
+# 构建 SDK
+cd Packages/NotesRichTextEditor
+xcodebuild -scheme NotesRichTextEditor -destination 'generic/platform=iOS Simulator' build
+
+# 跑测试
+xcodebuild test -scheme NotesRichTextEditor -destination 'platform=iOS Simulator,name=iPhone 17'
+
+# 跑 Demo
+cd ../..
+xcodebuild -scheme YQEditView -destination 'platform=iOS Simulator,name=iPhone 17' build
+```
+
+## 已知限制
+
+- 不含绘图（PencilKit）、扫描文稿、音频/文件附件、表格、链接预览。
+- 图片是块级元素，独占段落，不做文字环绕。
+- 工具条文案目前只有中文，未做本地化表。
+- 不提供文档存储、搜索、多设备同步。
+
+## 许可证
+
+MIT，见 [LICENSE](LICENSE)。
