@@ -15,9 +15,9 @@
             <BuildableReference
                BuildableIdentifier = "primary"
                BlueprintIdentifier = "A1000000000000000000E001"
-               BuildableName = "YQEditView.app"
-               BlueprintName = "YQEditView"
-               ReferencedContainer = "container:YQEditView.xcodeproj">
+               BuildableName = "YQEditor.app"
+               BlueprintName = "YQEditor"
+               ReferencedContainer = "container:YQEditor.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
       </BuildActionEntries>
@@ -45,9 +45,9 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "A1000000000000000000E001"
-            BuildableName = "YQEditView.app"
-            BlueprintName = "YQEditView"
-            ReferencedContainer = "container:YQEditView.xcodeproj">
+            BuildableName = "YQEditor.app"
+            BlueprintName = "YQEditor"
+            ReferencedContainer = "container:YQEditor.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
    </LaunchAction>
@@ -62,9 +62,9 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "A1000000000000000000E001"
-            BuildableName = "YQEditView.app"
-            BlueprintName = "YQEditView"
-            ReferencedContainer = "container:YQEditView.xcodeproj">
+            BuildableName = "YQEditor.app"
+            BlueprintName = "YQEditor"
+            ReferencedContainer = "container:YQEditor.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
    </ProfileAction>

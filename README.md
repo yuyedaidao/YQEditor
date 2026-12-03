@@ -1,4 +1,4 @@
-# YQEditView
+# YQEditor
 
 开源 iOS 富文本编辑器 SDK，目标是把 iPhone「备忘录」的编辑体验复刻成一个可直接接入的 Swift Package。
 
@@ -28,7 +28,7 @@ SDK 只负责**编辑**：文档以 `NSAttributedString` 形式进出，存哪�
 
 ```swift
 dependencies: [
-    .package(path: "../YQEditView/Packages/NotesRichTextEditor")
+    .package(path: "../YQEditor/Packages/NotesRichTextEditor")
 ],
 targets: [
     .target(name: "YourFeature", dependencies: ["NotesRichTextEditor"])
@@ -102,8 +102,8 @@ let restored = try RichTextDocument.attributedString(from: data) // 读回来
 ## 目录结构
 
 ```
-YQEditView.xcodeproj         Demo 工程
-Demo/                        单页编辑器 Demo
+YQEditor.xcodeproj            Demo 工程
+Demo/                         单页编辑器 Demo
 Packages/NotesRichTextEditor/
   Sources/NotesRichTextEditor/
     Public/                  RichEditorView、EditorCommand
@@ -128,7 +128,7 @@ xcodebuild test -scheme NotesRichTextEditor -destination 'platform=iOS Simulator
 
 # 跑 Demo
 cd ../..
-xcodebuild -scheme YQEditView -destination 'platform=iOS Simulator,name=iPhone 17' build
+xcodebuild -scheme YQEditor -destination 'platform=iOS Simulator,name=iPhone 17' build
 ```
 
 ## 已知限制
