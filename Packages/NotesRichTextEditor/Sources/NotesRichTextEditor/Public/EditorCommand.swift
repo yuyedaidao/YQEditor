@@ -1,10 +1,12 @@
 import UIKit
 
 /// 工具条命令：SDK 对外的全部编辑动作。
-public enum EditorCommand: Sendable {
+public enum EditorCommand: Equatable, Sendable {
     case setTextStyle(ParagraphStyle.TextStyle)
     case setList(ParagraphStyle.ListKind)
     case toggleEmphasis(ParagraphEditing.Emphasis)
+    /// `nil` 表示回到主题默认文字色。
+    case setTextColor(UIColor?)
     case indent(Int)
     case insertImage
     case undo
@@ -44,9 +46,28 @@ enum EditorStrings {
     static let insertImage = "插入图片"
     static let undo = "撤销"
     static let redo = "重做"
-    static let formatting = "格式操作"
     static let editorLabel = "文本编辑区"
-    static let attachmentImage = "图片"
+    static let lists = "列表"
+    static let noList = "无"
+
+    /// 工具条按钮的无障碍名字（复用面板同一套中文，避免两套文案）。
+    static func label(for item: ToolbarItem) -> String {
+        switch item {
+        case .format: format
+        case .checklist: checklist
+        case .lists: lists
+        case .indentDecrease: outdent
+        case .indentIncrease: indent
+        case .bold: bold
+        case .italic: italic
+        case .underline: underline
+        case .strikethrough: strikethrough
+        case .highlight: highlight
+        case .insertImage: insertImage
+        case .undo: undo
+        case .redo: redo
+        }
+    }
 
     static func name(for textStyle: ParagraphStyle.TextStyle) -> String {
         switch textStyle {

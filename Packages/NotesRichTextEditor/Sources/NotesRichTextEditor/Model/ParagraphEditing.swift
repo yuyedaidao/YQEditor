@@ -39,11 +39,13 @@ public enum ParagraphEditing {
 
     /// 覆盖 `range` 的全部段落。
     public static func paragraphRanges(in text: NSAttributedString, intersecting range: NSRange) -> [NSRange] {
-        let all = paragraphRanges(in: text)
+        // 零长选区（光标）只属于所在的那一段：闭区间判据会把段落交界处的两段都命中。
         if range.length == 0 {
-            return all.filter { range.location >= $0.location && range.location <= $0.location + $0.length }
+            return [paragraphRange(in: text, at: range.location)]
         }
-        return all.filter { NSIntersectionRange($0, range).length > 0 || ($0.length == 0 && $0.location == range.location) }
+        return paragraphRanges(in: text).filter {
+            NSIntersectionRange($0, range).length > 0 || ($0.length == 0 && $0.location == range.location)
+        }
     }
 
     /// 段落样式以「段落起点」为准：段尾换行承载的是下一段（空段）的样式。

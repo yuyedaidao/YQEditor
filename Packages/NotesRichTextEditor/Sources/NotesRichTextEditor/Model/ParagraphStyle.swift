@@ -4,19 +4,15 @@ import UIKit
 public enum RichTextAttribute {
     /// 段落样式属性键，值为 `ParagraphStyle.encoded`（字符串，保证 RTFD 往返安全）。
     public static let paragraphStyle = NSAttributedString.Key("com.yq.notes.paragraphStyle")
-    /// 附件语义标记，用于区分图片与清单圆点。
-    public static let attachmentKind = NSAttributedString.Key("com.yq.notes.attachmentKind")
-
-    public enum AttachmentKind: String {
-        case image
-        case checklist
-    }
+    /// 标记「这条删除线是勾选装饰加的」：取消勾选时只删带标记的删除线，不碰用户手写的。
+    static let checklistStrike = NSAttributedString.Key("com.yq.notes.checklistStrike")
 }
 
 /// 段落样式：文本样式与列表类型正交（列表内可保留文本样式）。
 public struct ParagraphStyle: Hashable, Sendable {
     public enum TextStyle: String, CaseIterable, Sendable {
-        case title, subheading, heading, body, monospaced
+        // 声明顺序 = 格式面板样式条的排列顺序，与系统备忘录一致（小标题在副标题前）。
+        case title, heading, subheading, body, monospaced
     }
 
     public enum ListKind: String, CaseIterable, Sendable {
@@ -96,13 +92,15 @@ public enum RichTextDocument {
     }
 
     public static func data(from attributedString: NSAttributedString) throws -> Data {
-        let range = NSRange(location: 0, length: attributedString.length)
-        let rtfd = try attributedString.data(
+        // 勾选装饰是派生显示态：导出前剥离，否则装饰会写进 RTFD，取消勾选时也无从区分手写删除线。
+        let exportable = strippingChecklistDecoration(attributedString)
+        let range = NSRange(location: 0, length: exportable.length)
+        let rtfd = try exportable.data(
             from: range,
             documentAttributes: [.documentType: NSAttributedString.DocumentType.rtfd]
         )
-        let styles = ParagraphEditing.paragraphRanges(in: attributedString).map { paragraph in
-            ParagraphEditing.style(in: attributedString, at: paragraph.location).encoded
+        let styles = ParagraphEditing.paragraphRanges(in: exportable).map { paragraph in
+            ParagraphEditing.style(in: exportable, at: paragraph.location).encoded
         }
         let payload: [String: Any] = [
             versionKey: 1,
@@ -127,10 +125,31 @@ public enum RichTextDocument {
 
         let mutable = NSMutableAttributedString(attributedString: string)
         restoreImageAttachments(in: mutable)
-        for (paragraph, encoded) in zip(ParagraphEditing.paragraphRanges(in: mutable), styles) {
+        let paragraphs = ParagraphEditing.paragraphRanges(in: mutable)
+        // 段落数与样式表不一致说明文件损坏（旧版本、换行被规范化）；按序号 zip 会静默错位到邻段。
+        guard styles.isEmpty || styles.count == paragraphs.count else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        for (paragraph, encoded) in zip(paragraphs, styles) {
             let range = ParagraphEditing.writableRange(for: paragraph, in: mutable)
             guard range.length > 0 else { continue }
             mutable.addAttribute(RichTextAttribute.paragraphStyle, value: encoded, range: range)
+        }
+        return mutable
+    }
+
+    /// 剥掉勾选装饰（带标记的删除线 + 标记本身），返回副本；手写删除线不受影响。
+    private static func strippingChecklistDecoration(_ attributedString: NSAttributedString) -> NSAttributedString {
+        let mutable = NSMutableAttributedString(attributedString: attributedString)
+        let full = NSRange(location: 0, length: mutable.length)
+        var decorated: [NSRange] = []
+        mutable.enumerateAttribute(RichTextAttribute.checklistStrike, in: full, options: []) { value, range, _ in
+            guard value != nil else { return }
+            decorated.append(range)
+        }
+        for range in decorated {
+            mutable.removeAttribute(.strikethroughStyle, range: range)
+            mutable.removeAttribute(RichTextAttribute.checklistStrike, range: range)
         }
         return mutable
     }

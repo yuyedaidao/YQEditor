@@ -16,18 +16,27 @@ public enum ImageDownsampler {
             image.draw(in: CGRect(origin: .zero, size: target))
         }
     }
+}
 
-    public static func downsampledData(from data: Data, maxPixelDimension: CGFloat) -> Data? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: maxPixelDimension
-        ]
-        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
-            return nil
+/// 图片附件与选区的对应关系：手柄显隐只取决于附件字符范围，与图片像素尺寸无关。
+enum ImageSelection {
+    /// 在文本里定位附件占用的字符范围。
+    /// shortcut: 全量枚举 O(n)，单篇文档图片数量很少，够用；附件数量上千时再建索引。
+    static func range(of attachment: NSTextAttachment, in text: NSAttributedString) -> NSRange? {
+        var found: NSRange?
+        text.enumerateAttribute(.attachment, in: NSRange(location: 0, length: text.length)) { value, range, stop in
+            guard let current = value as? NSTextAttachment, current === attachment else { return }
+            found = range
+            stop.pointee = true
         }
-        return UIImage(cgImage: cgImage).pngData()
+        return found
+    }
+
+    /// 选区与附件字符范围相交即视为选中；零长光标落在附件字符内也算（与点选图片一致）。
+    static func isActive(attachment: NSRange?, selection: NSRange) -> Bool {
+        guard let attachment else { return false }
+        let probe = selection.length > 0 ? selection : NSRange(location: selection.location, length: 1)
+        return NSIntersectionRange(attachment, probe).length > 0
     }
 }
 
@@ -53,7 +62,13 @@ public final class ChecklistAttachment: NSTextAttachment {
 
 /// 图片附件：内容以 PNG 存放在附件里，随 RTFD 打包。
 public final class ImageAttachment: NSTextAttachment {
+    /// 像素内容。同时写进 `NSTextAttachment.image`，让 TextKit 自己画：
+    /// 走 `NSTextAttachmentViewProvider` 时，TextKit 2 会把滚出视口的附件视图丢弃且不再重建，
+    /// 表现为"滚动后图片变白、只占空间"。PNG 仍在 contents 里，RTFD 照常打包。
+    public let bitmap: UIImage
+
     public init(image: UIImage, displayWidth: CGFloat, pngData: Data) {
+        self.bitmap = image
         super.init(data: pngData, ofType: "public.png")
         self.image = image
         let ratio = image.size.height / max(image.size.width, 1)
@@ -63,55 +78,55 @@ public final class ImageAttachment: NSTextAttachment {
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
     }
+
 }
 
-/// 可拖拽角点等比缩放的图片视图，由 TextKit 2 的 view provider 承载。
-final class ResizableImageView: UIView {
-    private weak var attachment: NSTextAttachment?
-    private let imageView = UIImageView()
+/// 图片缩放浮层：贴在图片上方的四个角点手柄，不承载图片本身（图片由 TextKit 原生绘制）。
+/// 作为 text view 的子视图，跟着滚动走，不需要同步 contentOffset。
+@MainActor
+final class ImageResizeOverlay: UIView {
+    /// 拖拽中：只改宽度做实时预览。
+    var onWidthChange: ((CGFloat) -> Void)?
+    /// 拖拽结束：把起始宽度交回去登记撤销。
+    var onWidthCommit: ((_ from: CGFloat, _ to: CGFloat) -> Void)?
+
     private var handles: [UIView] = []
-    private var isActive = false
     private var panStartWidth: CGFloat = 0
 
     private static let handleSize: CGFloat = 16
     private static let minimumWidthRatio: CGFloat = 0.15
 
-    init(attachment: NSTextAttachment) {
-        self.attachment = attachment
-        super.init(frame: CGRect(origin: .zero, size: attachment.bounds.size))
+    override init(frame: CGRect) {
+        super.init(frame: frame)
         backgroundColor = .clear
-
-        imageView.image = attachment.image
-        imageView.contentMode = .scaleAspectFit
-        imageView.isUserInteractionEnabled = false
-        imageView.layer.cornerRadius = 6
-        imageView.layer.masksToBounds = true
-        addSubview(imageView)
-
+        layer.borderWidth = 1
+        layer.borderColor = UIColor.systemGray3.cgColor
         for index in 0..<4 {
             let handle = UIView()
             handle.backgroundColor = .white
             handle.layer.borderWidth = 1
             handle.layer.borderColor = UIColor.systemGray3.cgColor
             handle.layer.cornerRadius = Self.handleSize / 2
-            handle.isHidden = true
             handle.tag = index
             handle.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:))))
             addSubview(handle)
             handles.append(handle)
         }
-
-        let tap = UITapGestureRecognizer(target: self, action: #selector(selectSelf))
-        addGestureRecognizer(tap)
+        isHidden = true
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
     }
 
+    /// 只有手柄接手势，其余区域放行给下面的文本视图，否则从图片上起手就滚不动。
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let hit = super.hitTest(point, with: event)
+        return hit === self ? nil : hit
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
-        imageView.frame = bounds
         let size = Self.handleSize
         let positions: [CGPoint] = [
             CGPoint(x: 0, y: 0),
@@ -127,95 +142,41 @@ final class ResizableImageView: UIView {
                 height: size
             )
         }
-        refreshSelectionState()
     }
 
-    private var enclosingTextView: UITextView? {
-        var responder: UIResponder? = next
-        while let current = responder {
-            if let textView = current as? UITextView { return textView }
-            responder = current.next
-        }
-        return nil
+    /// 让宽度跟随拖拽距离；手柄 tag 决定方向（左列减小、右列增大）。
+    func width(for translation: CGFloat, from startWidth: CGFloat, in containerWidth: CGFloat, handleTag: Int) -> CGFloat {
+        let sign: CGFloat = (handleTag == 0 || handleTag == 2) ? -1 : 1
+        let minimumWidth = containerWidth * Self.minimumWidthRatio
+        return min(max(startWidth + translation * sign, minimumWidth), containerWidth)
     }
 
-    /// 手柄只在图片所在段落被选中（光标落在其中）时出现。
-    func refreshSelectionState() {
-        guard let textView = enclosingTextView else { return }
-        let selected = textView.selectedRange
-        let paragraphLength = max(attachment?.image?.size.height ?? 0, 1)
-        let activeRange = NSRange(
-            location: max(selected.location - 1, 0),
-            length: max(selected.length, 1)
-        )
-        isActive = selected.length > 0
-            ? NSIntersectionRange(activeRange, NSRange(location: 0, length: Int(paragraphLength))).length > 0
-            : true
-        for handle in handles { handle.isHidden = !isActive }
+    func beginPan() {
+        panStartWidth = bounds.width
     }
 
-    @objc private func selectSelf() {
-        guard let textView = enclosingTextView else { return }
-        textView.becomeFirstResponder()
-    }
+    var startedWidth: CGFloat { panStartWidth }
 
     @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
-        guard let attachment, let handle = gesture.view else { return }
+        guard let handle = gesture.view else { return }
         switch gesture.state {
         case .began:
-            panStartWidth = attachment.bounds.width
+            beginPan()
         case .changed, .ended:
-            let translation = gesture.translation(in: self).x
-            let sign: CGFloat = (handle.tag == 0 || handle.tag == 2) ? -1 : 1
-            let ratio = max(attachment.image?.size.height ?? 1, 1) / max(attachment.image?.size.width ?? 1, 1)
+            let translation = gesture.translation(in: superview).x
             let containerWidth = superview?.bounds.width ?? bounds.width
-            let minimumWidth = containerWidth * Self.minimumWidthRatio
-            let width = min(max(panStartWidth + translation * sign, minimumWidth), containerWidth)
-            attachment.bounds = CGRect(x: 0, y: 0, width: width, height: width * ratio)
-            invalidateAllLayout()
-            if gesture.state == .ended, let undoManager = enclosingTextView?.undoManager {
-                undoManager.registerUndo(
-                    withTarget: self,
-                    selector: #selector(applyImageWidth(_:)),
-                    object: NSNumber(value: Double(panStartWidth))
-                )
+            let width = self.width(
+                for: translation,
+                from: panStartWidth,
+                in: containerWidth,
+                handleTag: handle.tag
+            )
+            onWidthChange?(width)
+            if gesture.state == .ended {
+                onWidthCommit?(panStartWidth, width)
             }
         default:
             break
         }
-    }
-
-    private func invalidateAllLayout() {
-        guard let layoutManager = enclosingTextView?.textLayoutManager,
-              let contents = layoutManager.textContentManager else { return }
-        layoutManager.invalidateLayout(for: contents.documentRange)
-    }
-
-    private func setImageWidth(_ width: CGFloat) {
-        guard let attachment else { return }
-        let ratio = max(attachment.image?.size.height ?? 1, 1) / max(attachment.image?.size.width ?? 1, 1)
-        attachment.bounds = CGRect(x: 0, y: 0, width: width, height: width * ratio)
-        invalidateAllLayout()
-    }
-
-    /// 撤销/重做共用：换回旧宽度，并把当前宽度注册为反向操作。
-    @objc private func applyImageWidth(_ width: NSNumber) {
-        let current = bounds.width
-        setImageWidth(CGFloat(truncating: width))
-        enclosingTextView?.undoManager?.registerUndo(
-            withTarget: self,
-            selector: #selector(applyImageWidth(_:)),
-            object: NSNumber(value: Double(current))
-        )
-    }
-}
-
-/// 为 `public.png` 附件提供可缩放视图；图片内容由附件的 fileType 决定。
-@MainActor
-final class ImageAttachmentViewProvider: NSTextAttachmentViewProvider {
-    override func loadView() {
-        tracksTextAttachmentViewBounds = true
-        guard let attachment = textAttachment else { return }
-        view = ResizableImageView(attachment: attachment)
     }
 }

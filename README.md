@@ -9,9 +9,11 @@ SDK 只负责**编辑**：文档以 `NSAttributedString` 形式进出，存哪�
 - **五种段落样式**：标题、小标题、副标题、正文、等宽样式，随 Dynamic Type 缩放。
 - **四类列表**：项目符号、短划线、编号（自动延续编号）、核对清单（点击圆点勾选，勾选后加删除线并淡化）。
 - **五种行内强调**：粗体、斜体、下划线、删除线、高亮标记。
+- **文字颜色**：任意颜色写入 `.foregroundColor`，RTFD 往返保留，换主题/勾选清单都不会覆盖。
 - **缩进**：0…5 级。
 - **图文混排**：插入图片后独占一个段落，拖拽四角等比缩放，可删除；插入时按长边 2048 降采样。
-- **随键盘弹出的格式工具条**：样式、强调、缩进、插图、撤销重做，状态跟随光标位置实时联动。
+- **系统格式工具条**：`UIToolbar` 作为 `inputAccessoryView`，胶囊由 iOS 26 的玻璃背景提供；一格一个动作（格式、核对清单、列表、减/增缩进、粗体、斜体、下划线、删除线、高亮、插图、撤销、重做），条目多于一屏时横向滑动。可以用 `toolbarItems` 只挑其中几个并决定顺序。玻璃胶囊高 48pt（容器 50pt），工具条总高 54pt，胶囊底离键盘约 6pt。
+- **系统格式面板**：`UITextFormattingViewController`（iOS 18+）承载样式条、粗体/斜体/下划线/删除线、文字颜色、列表与缩进，状态跟随光标位置实时联动。
 - **撤销 / 重做**：接入系统 `UndoManager`，支持摇一摇撤销。
 - **中文输入法友好**：组合输入期间不打断候选，不丢字。
 
@@ -72,6 +74,7 @@ struct MyEditor: View {
 | `theme` | 字形、配色、缩进步长、图片默认宽度，默认 `EditorTheme.notes` |
 | `imageToInsert` | 想插入图片时把 `UIImage` 放进这个绑定，编辑器消费后自动置空；不传则不显示插入按钮 |
 | `onInsertImageRequest` | 用户点工具条图片按钮时的回调，由你弹相册 |
+| `toolbarItems` | 工具条上摆哪些 `ToolbarItem`，默认 `.allCases`（全摆），顺序即显示顺序 |
 
 需要更细的控制时可以直接用内核：
 
@@ -110,7 +113,7 @@ Packages/NotesRichTextEditor/
     Model/                   ParagraphStyle、EditorTheme、ParagraphEditing（纯函数）
     Core/                    TextEditingSession（编辑内核）
     Layout/                  附件、图片降采样、缩放视图
-    Views/                   RichEditorTextView、FormatToolbar
+    Views/                   RichEditorTextView、FormatToolbar、TextFormattingPanel
   Tests/NotesRichTextEditorTests/
 ```
 
@@ -136,6 +139,10 @@ xcodebuild -scheme YQEditor -destination 'platform=iOS Simulator,name=iPhone 17'
 - 不含绘图（PencilKit）、扫描文稿、音频/文件附件、表格、链接预览。
 - 图片是块级元素，独占段落，不做文字环绕。
 - 工具条文案目前只有中文，未做本地化表。
+- 格式面板是系统 sheet：左右没有 iPhone 备忘录那样的 7pt 窄边距；文字颜色走系统取色器，没有备忘录那套固定 6 色。
+- 工具条是一整条胶囊（`UIBarButtonItem(customView:)` + 行内 `UIScrollView`）：系统用独立 `UIBarButtonItem` 时会给每个按钮各发一块玻璃、变成一堆圆球。
+- 高亮统一使用主题高亮色，面板里选择具体高亮颜色只会切换开/关。
+- 字号与对齐由段落样式决定，面板里改字号/对齐不生效。
 - 不提供文档存储、搜索、多设备同步。
 
 ## 许可证

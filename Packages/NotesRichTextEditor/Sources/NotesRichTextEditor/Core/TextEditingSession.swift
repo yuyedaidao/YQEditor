@@ -1,24 +1,31 @@
 import UIKit
 
-/// 编辑内核：持有文档、执行全部格式命令并注册撤销。不依赖 UI，可直接单测。
-/// 格式命令全部在主线程执行（与 UndoManager 同一隔离域）。
+/// 编辑内核：持有文档、执行全部格式命令并记录局部撤销信息。不依赖 UI，可直接单测。
+/// 格式命令全部在主线程执行。
 @MainActor
 public final class TextEditingSession: NSObject {
     public private(set) var text: NSMutableAttributedString
     public var theme: EditorTheme
     public var contentSizeCategory: UIContentSizeCategory
-    public var undoManager: UndoManager?
+
+    /// 一次命令的局部改动：只持有受影响段落的「改动前」内容，撤销与文档总大小无关。
+    struct TextEdit {
+        let before: NSRange
+        let beforeText: NSAttributedString
+        let after: NSRange
+    }
+
+    /// 最近一次命令的改动范围，供调用方组装撤销记录。
+    private(set) var lastEdit: TextEdit?
 
     public init(
         text: NSAttributedString = NSAttributedString(),
         theme: EditorTheme = .notes,
-        contentSizeCategory: UIContentSizeCategory = .large,
-        undoManager: UndoManager? = nil
+        contentSizeCategory: UIContentSizeCategory = .large
     ) {
         self.text = NSMutableAttributedString(attributedString: text)
         self.theme = theme
         self.contentSizeCategory = contentSizeCategory
-        self.undoManager = undoManager
         super.init()
     }
 
@@ -65,7 +72,7 @@ public final class TextEditingSession: NSObject {
     // MARK: - 段落命令
 
     public func setTextStyle(_ textStyle: ParagraphStyle.TextStyle, in range: NSRange) {
-        performChange { session in
+        performChange(in: range) { session in
             for paragraph in ParagraphEditing.paragraphRanges(in: session.text, intersecting: range) {
                 var style = session.style(at: paragraph.location)
                 style.textStyle = textStyle
@@ -83,7 +90,7 @@ public final class TextEditingSession: NSObject {
 
     /// 点击同一列表类型即取消列表；编号列表在范围内共享同一个 `NSTextList` 以保证编号连续。
     public func setList(_ listKind: ParagraphStyle.ListKind, in range: NSRange) {
-        performChange { session in
+        performChange(in: range) { session in
             let paragraphs = ParagraphEditing.paragraphRanges(in: session.text, intersecting: range)
             let isRemoving = paragraphs.first.map { session.style(at: $0.location).listKind == listKind } ?? false
             let effective: ParagraphStyle.ListKind = isRemoving ? .none : listKind
@@ -107,18 +114,26 @@ public final class TextEditingSession: NSObject {
                 session.apply(style, to: paragraph, numberedList: numberedList)
                 session.syncChecklistMarker(style: style, in: paragraph)
             }
-            session.applyChecklistDecoration()
         }
     }
 
     public func toggleEmphasis(_ emphasis: ParagraphEditing.Emphasis, in range: NSRange) {
-        performChange { session in
+        performChange(in: range) { session in
             ParagraphEditing.toggle(emphasis, in: session.text, range: session.safeRange(range), theme: session.theme)
         }
     }
 
+    /// 文字颜色直接写 `.foregroundColor`：RTFD 往返天然保留，无需额外标记属性。
+    public func setTextColor(_ color: UIColor?, in range: NSRange) {
+        performChange(in: range) { session in
+            let target = session.safeRange(range)
+            guard target.length > 0 else { return }
+            session.text.addAttribute(.foregroundColor, value: color ?? session.theme.textColor, range: target)
+        }
+    }
+
     public func indent(delta: Int, in range: NSRange) {
-        performChange { session in
+        performChange(in: range) { session in
             for paragraph in ParagraphEditing.paragraphRanges(in: session.text, intersecting: range) {
                 var style = session.style(at: paragraph.location)
                 let target = min(max(style.indentLevel + delta, 0), ParagraphStyle.maxIndentLevel)
@@ -130,7 +145,7 @@ public final class TextEditingSession: NSObject {
     }
 
     public func toggleChecklist(in range: NSRange) {
-        performChange { session in
+        performChange(in: range) { session in
             for paragraph in ParagraphEditing.paragraphRanges(in: session.text, intersecting: range) {
                 var style = session.style(at: paragraph.location)
                 guard style.listKind == .checklist else { continue }
@@ -138,7 +153,6 @@ public final class TextEditingSession: NSObject {
                 session.apply(style, to: paragraph)
                 session.syncChecklistMarker(style: style, in: paragraph)
             }
-            session.applyChecklistDecoration()
         }
     }
 
@@ -149,7 +163,9 @@ public final class TextEditingSession: NSObject {
         let paragraph = ParagraphEditing.paragraphRange(in: text, at: range.location)
         let current = style(at: paragraph.location)
         let content = paragraphContent(in: paragraph)
-        let snapshot = text.copy() as? NSAttributedString
+        let lengthBefore = text.length
+        let scope = NSRange(location: paragraph.location, length: paragraph.length)
+        let beforeText = text.attributedSubstring(from: scope)
 
         text.replaceCharacters(in: safeRange(range), with: "\n")
         let caret = range.location + 1
@@ -173,7 +189,7 @@ public final class TextEditingSession: NSObject {
             }
             applyChecklistDecoration()
         }
-        registerUndo(snapshot: snapshot)
+        recordEdit(scope: scope, beforeText: beforeText, lengthBefore: lengthBefore)
         return result
     }
 
@@ -185,12 +201,15 @@ public final class TextEditingSession: NSObject {
         let downsampled = ImageDownsampler.downsampledImage(image, maxPixelDimension: theme.maxImagePixelDimension)
         guard let pngData = downsampled.pngData() else { return range.location }
         let ratio = downsampled.size.height / max(downsampled.size.width, 1)
-        let width = min(maxWidth * theme.defaultImageWidthRatio, downsampled.size.width)
+        // view 未完成布局时 maxWidth 可能为 0 或负；宽度下限避免算出零/负宽度的附件。
+        let width = max(min(maxWidth * theme.defaultImageWidthRatio, downsampled.size.width), 1)
         let attachment = ImageAttachment(image: downsampled, displayWidth: width, pngData: pngData)
         attachment.bounds = CGRect(x: 0, y: 0, width: width, height: width * ratio)
 
-        let snapshot = text.copy() as? NSAttributedString
         let safe = safeRange(range)
+        let scope = affectedScope(for: safe)
+        let beforeText = text.attributedSubstring(from: scope)
+        let lengthBefore = text.length
         // 图片独占一段：除非光标已在行首，否则先断开当前段落。
         let needsLeadingNewline = safe.location > 0
             && (text.string as NSString).character(at: safe.location - 1) != 0x0A
@@ -209,30 +228,46 @@ public final class TextEditingSession: NSObject {
         apply(style, to: imageParagraph)
 
         let caret = safe.location + payload.length
-        registerUndo(snapshot: snapshot)
+        recordEdit(scope: scope, beforeText: beforeText, lengthBefore: lengthBefore)
         return min(caret, text.length)
+    }
+
+    /// 撤销/重做专用：把一段内容换回此前记录的样子（内容已是规范化结果，不再 normalize）。
+    public func replace(_ range: NSRange, with attributedString: NSAttributedString) {
+        text.replaceCharacters(in: safeRange(range), with: attributedString)
     }
 
     // MARK: - 内部
 
-    private func performChange(_ body: (TextEditingSession) -> Void) {
-        let snapshot = text.copy() as? NSAttributedString
+    /// 命令的改动必须落在由 `scope` 推导出的段落并集内，否则撤销会漏内容；
+    /// 新增跨段落的批量命令时，按改动并集传 `scope`。
+    private func performChange(in scope: NSRange, _ body: (TextEditingSession) -> Void) {
+        let affected = affectedScope(for: scope)
+        let beforeText = text.attributedSubstring(from: affected)
+        let lengthBefore = text.length
         body(self)
-        registerUndo(snapshot: snapshot)
+        // 段落样式可能刚变过（如退出清单），只在本范围内重算勾选装饰。
+        applyChecklistDecoration(in: NSRange(location: affected.location, length: max(affected.length + text.length - lengthBefore, 0)))
+        recordEdit(scope: affected, beforeText: beforeText, lengthBefore: lengthBefore)
     }
 
-    private func registerUndo(snapshot: NSAttributedString?) {
-        guard let snapshot, let undoManager else { return }
-        undoManager.registerUndo(withTarget: self, selector: #selector(restore(_:)), object: snapshot)
+    private func recordEdit(scope: NSRange, beforeText: NSAttributedString, lengthBefore: Int) {
+        let delta = text.length - lengthBefore
+        lastEdit = TextEdit(
+            before: scope,
+            beforeText: beforeText,
+            after: NSRange(location: scope.location, length: max(scope.length + delta, 0))
+        )
     }
 
-    /// 撤销/重做共用：恢复快照，并把当前内容注册为反向操作。
-    @objc private func restore(_ snapshot: NSAttributedString) {
-        let current = text.copy() as? NSAttributedString
-        setDocument(snapshot)
-        if let current, let undoManager {
-            undoManager.registerUndo(withTarget: self, selector: #selector(restore(_:)), object: current)
-        }
+    /// 命令作用范围 → 它覆盖到的段落并集。
+    private func affectedScope(for range: NSRange) -> NSRange {
+        let safe = safeRange(range)
+        let paragraphs = ParagraphEditing.paragraphRanges(in: text, intersecting: safe)
+        guard let first = paragraphs.first, let last = paragraphs.last else { return safe }
+        let start = min(first.location, safe.location)
+        let end = max(last.location + last.length, safe.location + safe.length)
+        return NSRange(location: start, length: max(min(end, text.length) - start, 0))
     }
 
     func safeRange(_ range: NSRange) -> NSRange {
@@ -308,30 +343,69 @@ public final class TextEditingSession: NSObject {
         }
     }
 
-    /// 已勾选的清单段落追加删除线与次要色。
+    /// 已勾选的清单段落追加删除线与次要色；只重算落在 `range` 内的段落。
+    private func applyChecklistDecoration(in range: NSRange) {
+        for paragraph in ParagraphEditing.paragraphRanges(in: text, intersecting: range) {
+            applyChecklistDecoration(inParagraph: paragraph)
+        }
+    }
+
     private func applyChecklistDecoration() {
         for paragraph in ParagraphEditing.paragraphRanges(in: text) {
-            let target = safeRange(paragraph)
-            guard target.length > 0 else { continue }
-            let style = ParagraphEditing.style(in: text, at: target.location)
-            guard style.listKind == .checklist else { continue }
-            let checked = (style.checklistState ?? .unchecked) == .checked
-            var offset = target.location
-            while offset < target.location + target.length {
-                var run = NSRange(location: offset, length: 0)
-                let attributes = text.attributes(at: offset, effectiveRange: &run)
-                let runRange = NSIntersectionRange(run, target)
-                if attributes[.attachment] == nil, runRange.length > 0 {
-                    if checked {
+            applyChecklistDecoration(inParagraph: paragraph)
+        }
+    }
+
+    /// 清单染色只改主题色；用户自选的文字色要原样留着。
+    private func isThemedColor(_ color: UIColor?) -> Bool {
+        color == nil
+            || color?.isEqual(theme.textColor) == true
+            || color?.isEqual(theme.secondaryTextColor) == true
+    }
+
+    private func applyChecklistDecoration(inParagraph paragraph: NSRange) {
+        let target = safeRange(paragraph)
+        guard target.length > 0 else { return }
+        let style = ParagraphEditing.style(in: text, at: target.location)
+        let checked = style.listKind == .checklist && (style.checklistState ?? .unchecked) == .checked
+        var offset = target.location
+        while offset < target.location + target.length {
+            var run = NSRange(location: offset, length: 0)
+            let attributes = text.attributes(at: offset, effectiveRange: &run)
+            let runRange = NSIntersectionRange(run, target)
+            if attributes[.attachment] == nil, runRange.length > 0 {
+                let decorated = attributes[RichTextAttribute.checklistStrike] != nil
+                let struck = ((attributes[.strikethroughStyle] as? Int) ?? 0) != 0
+                if checked {
+                    // 已有手写删除线时只染色、不打标记，取消勾选才不会误删它。
+                    if !struck || decorated {
                         text.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: runRange)
+                        text.addAttribute(RichTextAttribute.checklistStrike, value: true, range: runRange)
+                    }
+                    if isThemedColor(attributes[.foregroundColor] as? UIColor) {
                         text.addAttribute(.foregroundColor, value: theme.secondaryTextColor, range: runRange)
-                    } else {
+                    }
+                } else {
+                    if decorated {
                         text.removeAttribute(.strikethroughStyle, range: runRange)
+                        text.removeAttribute(RichTextAttribute.checklistStrike, range: runRange)
+                    }
+                    if isThemedColor(attributes[.foregroundColor] as? UIColor) {
                         text.addAttribute(.foregroundColor, value: theme.textColor, range: runRange)
                     }
                 }
-                offset = max(runRange.location + runRange.length, offset + 1)
             }
+            offset = max(runRange.location + runRange.length, offset + 1)
+        }
+    }
+
+    /// 换肤后重建清单圆点：圆点颜色烘在图片里，只能整体重建。
+    func rebuildChecklistMarkers() {
+        guard text.length > 0 else { return }
+        for paragraph in ParagraphEditing.paragraphRanges(in: text).reversed() {
+            let style = ParagraphEditing.style(in: text, at: min(paragraph.location, text.length - 1))
+            guard style.listKind == .checklist else { continue }
+            removeChecklistMarker(in: safeRange(ParagraphEditing.paragraphRange(in: text, at: paragraph.location)))
         }
     }
 }

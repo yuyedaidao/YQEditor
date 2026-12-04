@@ -3,10 +3,15 @@ import XCTest
 
 @MainActor
 final class TextEditingSessionTests: XCTestCase {
-    private func makeSession(_ string: String, undoManager: UndoManager? = nil) -> TextEditingSession {
-        let session = TextEditingSession(undoManager: undoManager)
+    private func makeSession(_ string: String) -> TextEditingSession {
+        let session = TextEditingSession()
         session.setDocument(NSAttributedString(string: string))
         return session
+    }
+
+    private func strikethrough(_ text: NSAttributedString, at index: Int) -> Int? {
+        guard text.length > index else { return nil }
+        return text.attribute(.strikethroughStyle, at: index, effectiveRange: nil) as? Int
     }
 
     func testParagraphStyleEncodingRoundTripAndFallback() {
@@ -89,20 +94,6 @@ final class TextEditingSessionTests: XCTestCase {
         XCTAssertEqual(session.style(at: 0).indentLevel, 0)
     }
 
-    func testUndoRestoresPreviousFormatting() {
-        let undoManager = UndoManager()
-        let session = makeSession("文字", undoManager: undoManager)
-
-        session.setTextStyle(.heading, in: NSRange(location: 0, length: 2))
-        XCTAssertEqual(session.style(at: 0).textStyle, .heading)
-
-        undoManager.undo()
-        XCTAssertEqual(session.style(at: 0).textStyle, .body)
-
-        undoManager.redo()
-        XCTAssertEqual(session.style(at: 0).textStyle, .heading)
-    }
-
     func testEmphasisOnlyAffectsSelection() {
         let session = makeSession("加粗这部分")
         session.toggleEmphasis(.bold, in: NSRange(location: 0, length: 2))
@@ -126,5 +117,149 @@ final class TextEditingSessionTests: XCTestCase {
 
         XCTAssertEqual(reloaded.style(at: 0).textStyle, .title)
         XCTAssertEqual(reloaded.style(at: 0).listKind, .checklist)
+    }
+
+    func testParagraphRangesIntersectingCaretOnBoundary() {
+        let text = NSAttributedString(string: "abc\ndef")
+
+        XCTAssertEqual(
+            ParagraphEditing.paragraphRanges(in: text, intersecting: NSRange(location: 4, length: 0)),
+            [NSRange(location: 4, length: 3)],
+            "光标在第二段首字符时只属于第二段"
+        )
+        XCTAssertEqual(
+            ParagraphEditing.paragraphRanges(in: text, intersecting: NSRange(location: 3, length: 0)),
+            [NSRange(location: 0, length: 4)],
+            "光标在换行符上属于前一段"
+        )
+    }
+
+    func testStyleCommandAtParagraphStartOnlyAffectsThatParagraph() {
+        let session = makeSession("abc\ndef")
+        session.setTextStyle(.heading, in: NSRange(location: 4, length: 0))
+
+        XCTAssertEqual(session.style(at: 0).textStyle, .body, "段首调样式不应波及前一段")
+        XCTAssertEqual(session.style(at: 4).textStyle, .heading)
+    }
+
+    func testUncheckingChecklistKeepsManualStrikethrough() {
+        let session = makeSession("买菜")
+        session.setList(.checklist, in: NSRange(location: 0, length: 2))
+        let textRange = NSRange(location: 2, length: 2)
+
+        session.toggleEmphasis(.strikethrough, in: textRange)
+        session.toggleChecklist(in: NSRange(location: 0, length: 1))
+        XCTAssertEqual(strikethrough(session.text, at: textRange.location), NSUnderlineStyle.single.rawValue)
+
+        session.toggleChecklist(in: NSRange(location: 0, length: 1))
+        XCTAssertEqual(
+            strikethrough(session.text, at: textRange.location),
+            NSUnderlineStyle.single.rawValue,
+            "取消勾选只能删自己的装饰删除线，不能抹掉用户手写的那条"
+        )
+        XCTAssertTrue(session.hasEmphasis(.strikethrough, in: textRange))
+    }
+
+    func testChecklistDecorationIsNotPersistedAndIsRebuiltOnLoad() throws {
+        let session = makeSession("买菜")
+        session.setList(.checklist, in: NSRange(location: 0, length: 2))
+        session.toggleChecklist(in: NSRange(location: 0, length: 1))
+        let textRange = NSRange(location: 2, length: 2)
+        XCTAssertEqual(strikethrough(session.text, at: textRange.location), NSUnderlineStyle.single.rawValue)
+
+        let data = try RichTextDocument.data(from: session.text)
+        let exported = try RichTextDocument.attributedString(from: data)
+        XCTAssertNil(strikethrough(exported, at: textRange.location), "勾选装饰是派生显示态，不应写进 RTFD")
+
+        let reloaded = TextEditingSession()
+        reloaded.setDocument(exported)
+        XCTAssertEqual(
+            strikethrough(reloaded.text, at: textRange.location),
+            NSUnderlineStyle.single.rawValue,
+            "载入后应按勾选状态重新推导装饰"
+        )
+
+        reloaded.toggleChecklist(in: NSRange(location: 0, length: 1))
+        XCTAssertNil(strikethrough(reloaded.text, at: textRange.location), "取消勾选应能清掉重新推导出的装饰线")
+    }
+
+    func testRTFDRejectsMismatchedParagraphStyleTable() throws {
+        let session = makeSession("标题\n正文")
+        let data = try RichTextDocument.data(from: session.text)
+        var payload = try XCTUnwrap(
+            try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+        )
+        let styles = try XCTUnwrap(payload["paragraphStyles"] as? [String])
+        XCTAssertEqual(styles.count, 2)
+
+        payload["paragraphStyles"] = [styles[0]]
+        let tampered = try PropertyListSerialization.data(fromPropertyList: payload, format: .binary, options: 0)
+        XCTAssertThrowsError(
+            try RichTextDocument.attributedString(from: tampered),
+            "样式表与段落数不一致属于文件损坏，不能按序号静默错位"
+        )
+    }
+
+    // MARK: - 文字颜色
+
+    private func color(_ text: NSAttributedString, at index: Int) -> UIColor? {
+        guard text.length > index else { return nil }
+        return text.attribute(.foregroundColor, at: index, effectiveRange: nil) as? UIColor
+    }
+
+    func testTextColorAppliesToSelectionAndClearsToThemeColor() {
+        let session = makeSession("彩色文字")
+        session.setTextColor(.systemPurple, in: NSRange(location: 0, length: 2))
+
+        XCTAssertTrue(color(session.text, at: 0)?.isEqual(UIColor.systemPurple) == true)
+        XCTAssertFalse(color(session.text, at: 3)?.isEqual(UIColor.systemPurple) == true, "选区外不该变色")
+
+        session.setTextColor(nil, in: NSRange(location: 0, length: 2))
+        XCTAssertTrue(
+            color(session.text, at: 0)?.isEqual(session.theme.textColor) == true,
+            "传 nil 表示回到主题默认色"
+        )
+    }
+
+    func testRTFDRoundTripPreservesCustomTextColor() throws {
+        let session = makeSession("彩色")
+        session.setTextColor(.systemTeal, in: NSRange(location: 0, length: 2))
+
+        let restored = try RichTextDocument.attributedString(from: try RichTextDocument.data(from: session.text))
+        let reloaded = TextEditingSession()
+        reloaded.setDocument(restored)
+
+        XCTAssertTrue(color(reloaded.text, at: 0)?.isEqual(UIColor.systemTeal) == true, "自定义色必须经 RTFD 往返不丢")
+    }
+
+    func testChecklistCheckAndUncheckKeepsCustomTextColor() {
+        let session = makeSession("买菜")
+        session.setList(.checklist, in: NSRange(location: 0, length: 2))
+        session.setTextColor(.systemPurple, in: NSRange(location: 0, length: session.text.length))
+
+        session.toggleChecklist(in: NSRange(location: 0, length: 1))
+        XCTAssertEqual(session.style(at: 0).checklistState, .checked)
+        XCTAssertTrue(
+            color(session.text, at: 2)?.isEqual(UIColor.systemPurple) == true,
+            "勾选只该加删除线，不该把自选文字色染成次要色"
+        )
+
+        session.toggleChecklist(in: NSRange(location: 0, length: 1))
+        XCTAssertEqual(session.style(at: 0).checklistState, .unchecked)
+        XCTAssertTrue(
+            color(session.text, at: 2)?.isEqual(UIColor.systemPurple) == true,
+            "取消勾选同样不能抹掉自选文字色"
+        )
+    }
+
+    func testChecklistDecorationStillRecolorsThemeText() {
+        let session = makeSession("买菜")
+        session.setList(.checklist, in: NSRange(location: 0, length: 2))
+
+        session.toggleChecklist(in: NSRange(location: 0, length: 1))
+        XCTAssertTrue(
+            color(session.text, at: 2)?.isEqual(session.theme.secondaryTextColor) == true,
+            "未自选颜色时，勾选仍应染色"
+        )
     }
 }
