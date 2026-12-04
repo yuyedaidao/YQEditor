@@ -35,23 +35,41 @@ final class ImageTests: XCTestCase {
         }
         XCTAssertNotNil(imageParagraph, "图片应独占一个段落")
         if let attachment = session.text.attribute(.attachment, at: imageParagraph!.location, effectiveRange: nil) as? NSTextAttachment {
-            XCTAssertLessThanOrEqual(attachment.bounds.width, 320)
+            XCTAssertEqual(attachment.bounds.width, 320, accuracy: 0.5, "图片应铺满传入的可用宽度")
             XCTAssertEqual(attachment.bounds.height / attachment.bounds.width, 3.0 / 4.0, accuracy: 0.01)
         }
     }
 
-    func testInsertImageWithoutLaidOutWidthStillGetsPositiveBounds() {
+    func testSmallImageStillUsesFullAvailableWidth() throws {
+        let session = TextEditingSession()
+        session.insertImage(
+            makeTestImage(width: 80, height: 40),
+            at: NSRange(location: 0, length: 0),
+            maxWidth: 320
+        )
+
+        let attachment = try XCTUnwrap(
+            session.text.attribute(.attachment, at: 0, effectiveRange: nil) as? NSTextAttachment
+        )
+        XCTAssertEqual(attachment.bounds.width, 320, accuracy: 0.5, "小图不再按原图像素宽度截断，也铺满编辑区")
+        XCTAssertEqual(attachment.bounds.height, 160, accuracy: 0.5)
+    }
+
+    func testInsertImageWithoutLaidOutWidthStillGetsPositiveBounds() throws {
         let session = TextEditingSession()
         session.setDocument(NSAttributedString(string: "文字"))
 
         session.insertImage(makeTestImage(width: 400, height: 200), at: NSRange(location: 2, length: 0), maxWidth: 0)
 
-        let attachment = session.text.attribute(.attachment, at: 3, effectiveRange: nil) as? NSTextAttachment
-        XCTAssertGreaterThan(
-            attachment?.bounds.width ?? 0,
-            0,
-            "视图未布局时 maxWidth 为 0，附件宽度不能落到 0 或负数"
+        let attachment = try XCTUnwrap(
+            session.text.attribute(.attachment, at: 3, effectiveRange: nil) as? NSTextAttachment
         )
+        XCTAssertGreaterThan(
+            attachment.bounds.width,
+            0,
+            "视图未布局时保留图片自身宽度作为初值，首次布局再改为满宽"
+        )
+        XCTAssertEqual(attachment.bounds.width, 400, accuracy: 0.5)
     }
 
     func testImageSurvivesRTFDRoundTrip() throws {
@@ -73,8 +91,59 @@ final class ImageTests: XCTestCase {
             }
         }
         let attachment = try XCTUnwrap(found, "RTFD 往返后应保留图片附件")
-        XCTAssertGreaterThan(attachment.bitmap.size.width, 0)
-        XCTAssertNotNil(attachment.image, "image 必须留空，否则 TextKit 自己画静态图，缩放手柄没有宿主视图")
+        XCTAssertGreaterThan(attachment.thumbnail.size.width, 0)
+        XCTAssertFalse(attachment.originalData.isEmpty, "原图压缩数据必须随 RTFD 保留")
+        XCTAssertEqual(attachment.pixelSize, CGSize(width: 400, height: 200))
+        XCTAssertEqual(
+            attachment.thumbnail.size,
+            CGSize(width: 400, height: 200),
+            "小于缩略图上限的图片应保持原尺寸，不应被二次压缩"
+        )
+    }
+
+    func testLargeImageThumbnailIsBoundedForEditorDrawing() throws {
+        let session = TextEditingSession(
+            theme: EditorTheme(maxImageThumbnailPixelDimension: 1024)
+        )
+        let source = makeTestImage(width: 1200, height: 900)
+        let data = try XCTUnwrap(source.jpegData(compressionQuality: 0.9))
+        // 视图路径在 3x 屏上会把预算提升到 1024 上限，这里验证该上限。
+        session.insertImage(originalData: data, at: NSRange(location: 0, length: 0), maxWidth: 300)
+
+        let attachment = try XCTUnwrap(
+            session.text.attribute(.attachment, at: 0, effectiveRange: nil) as? ImageAttachment
+        )
+        XCTAssertTrue(attachment.refreshThumbnail(displayWidth: 390, scale: 3))
+        let thumbnailLongest = max(
+            attachment.thumbnail.size.width,
+            attachment.thumbnail.size.height
+        ) * attachment.thumbnail.scale
+        XCTAssertLessThanOrEqual(thumbnailLongest, 1024.5, "编辑器缩略图长边不得超过主题上限")
+        XCTAssertEqual(attachment.thumbnail.size.width / attachment.thumbnail.size.height, 4.0 / 3.0, accuracy: 0.02)
+        XCTAssertEqual(attachment.originalData, data, "缩略图不应替换掉原始压缩数据")
+    }
+
+    func testRefreshThumbnailSkipsUnchangedTargetSize() throws {
+        let session = TextEditingSession(
+            theme: EditorTheme(maxImageThumbnailPixelDimension: 1024)
+        )
+        session.insertImage(
+            originalData: makeTestImageData(width: 2000, height: 1000),
+            at: NSRange(location: 0, length: 0),
+            maxWidth: 200
+        )
+        let attachment = try XCTUnwrap(
+            session.text.attribute(.attachment, at: 0, effectiveRange: nil) as? ImageAttachment
+        )
+        // 先刷新一次到稳定状态，再验证同一目标不会重复解码。
+        XCTAssertTrue(attachment.refreshThumbnail(displayWidth: 200, scale: 3))
+        let before = attachment.thumbnail
+
+        XCTAssertFalse(
+            attachment.refreshThumbnail(displayWidth: 200, scale: 3),
+            "目标尺寸没有变化时必须复用现有缩略图"
+        )
+        XCTAssertTrue(before === attachment.thumbnail)
     }
 
     func testDeleteImageLeavesNoEmptyParagraphCollapse() {
@@ -96,31 +165,4 @@ final class ImageTests: XCTestCase {
         )
     }
 
-    func testImageHandlesFollowTheAttachmentCharacterRange() {
-        let storage = NSMutableAttributedString(string: "前文\n")
-        let image = ImageAttachment(
-            image: makeTestImage(width: 100, height: 50),
-            displayWidth: 100,
-            pngData: Data()
-        )
-        storage.append(NSAttributedString(attachment: image))
-        storage.append(NSAttributedString(string: "\n后文"))
-
-        let range = ImageSelection.range(of: image, in: storage)
-        XCTAssertEqual(range, NSRange(location: 3, length: 1))
-
-        XCTAssertTrue(ImageSelection.isActive(attachment: range, selection: NSRange(location: 3, length: 1)))
-        XCTAssertTrue(
-            ImageSelection.isActive(attachment: range, selection: NSRange(location: 3, length: 0)),
-            "点选图片后光标落在附件字符上，手柄应出现"
-        )
-        XCTAssertFalse(
-            ImageSelection.isActive(attachment: range, selection: NSRange(location: 2, length: 0)),
-            "光标在图片之前不应点亮手柄"
-        )
-        XCTAssertFalse(
-            ImageSelection.isActive(attachment: range, selection: NSRange(location: 0, length: 0)),
-            "文档开头的光标不应让所有图片手柄常显"
-        )
-    }
 }

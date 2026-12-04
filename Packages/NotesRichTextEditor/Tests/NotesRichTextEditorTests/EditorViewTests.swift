@@ -51,6 +51,15 @@ final class EditorViewTests: XCTestCase {
         XCTAssertEqual(view.document.string, "另一篇")
     }
 
+    func testEditorScrollsWithBottomRoomAboveKeyboard() {
+        let (view, _) = makeView(String(repeating: "长文内容\n", count: 80))
+        view.frame = CGRect(x: 0, y: 0, width: 320, height: 439)
+        view.layoutIfNeeded()
+
+        XCTAssertGreaterThan(view.contentSize.height, view.bounds.height, "长文内容必须可滚动")
+        XCTAssertGreaterThan(view.contentInset.bottom, 0, "文末需要额外下留白，避免被键盘工具条压住")
+    }
+
     func testConsecutiveCommandsUndoOneAtATime() {
         let (view, undoManager) = makeView("第一段\n第二段")
         view.selectedRange = NSRange(location: 0, length: 0)
@@ -109,13 +118,85 @@ final class EditorViewTests: XCTestCase {
     }
 
     func testImageAttachmentRendersNativelySoScrollKeepsIt() throws {
-        let (view, _) = makeView("文字")
         let attachment = ImageAttachment(
-            image: makeTestImage(width: 20, height: 10),
-            displayWidth: 20,
-            pngData: Data()
+            thumbnail: makeTestImage(width: 20, height: 10),
+            originalData: makeTestImageData(width: 20, height: 10),
+            pixelSize: CGSize(width: 20, height: 10),
+            thumbnailMaxPixelDimension: 1024
         )
-        XCTAssertNotNil(attachment.image, "图片必须由 TextKit 原生绘制，否则滚出视口后不再重建，表现为空白占位")
-        XCTAssertFalse(view.imageOverlayVisibleForTesting, "没选中图片时不应显示缩放手柄")
+        XCTAssertNotNil(
+            attachment.thumbnail,
+            "图片由 TextKit 原生绘制，滚动出视口后才能正常重绘"
+        )
+    }
+
+    func testImagePrimaryActionDoesNotChangeSelectionOrDocument() throws {
+        let (view, undoManager) = makeView("文字")
+        view.selectedRange = NSRange(location: 0, length: 0)
+        grouped(undoManager) { view.insertImage(makeTestImage(width: 200, height: 100)) }
+        let range = try XCTUnwrap(
+            view.textStorage.string.range(of: "\u{FFFC}").map { NSRange($0, in: view.textStorage.string) }
+        )
+        let attachment = try XCTUnwrap(
+            view.textStorage.attribute(.attachment, at: range.location, effectiveRange: nil) as? ImageAttachment
+        )
+        var tapped: UIImage?
+        view.onImageTap = { tapped = $0 }
+
+        let selectionBefore = view.selectedRange
+        let documentBefore = view.document
+        XCTAssertTrue(view.handleImageTap(attachment))
+
+        XCTAssertNotNil(tapped)
+        XCTAssertEqual(view.selectedRange, selectionBefore)
+        XCTAssertEqual(view.document, documentBefore)
+    }
+
+    func testImageFillsAvailableWidthAndReflowsWhenViewResizes() throws {
+        let (view, undoManager) = makeView("文字")
+        grouped(undoManager) { view.insertImage(makeTestImage(width: 200, height: 100)) }
+        view.layoutIfNeeded()
+
+        let attachment = try XCTUnwrap(imageAttachment(in: view))
+        let initialWidth = view.imageAvailableWidth
+        XCTAssertEqual(attachment.bounds.width, initialWidth, accuracy: 0.5)
+        XCTAssertEqual(attachment.bounds.height / attachment.bounds.width, 0.5, accuracy: 0.01)
+
+        view.frame = CGRect(x: 0, y: 0, width: 240, height: 480)
+        view.layoutIfNeeded()
+
+        let narrowerWidth = view.imageAvailableWidth
+        XCTAssertLessThan(narrowerWidth, initialWidth)
+        XCTAssertEqual(attachment.bounds.width, narrowerWidth, accuracy: 0.5, "视图变窄后图片应重新铺满")
+        XCTAssertEqual(attachment.bounds.height / attachment.bounds.width, 0.5, accuracy: 0.01, "重排只能改尺寸，不能破坏比例")
+    }
+
+    func testRTFDImageIsReflowedToCurrentEditorWidth() throws {
+        let session = TextEditingSession()
+        session.insertImage(makeTestImage(width: 400, height: 200), at: NSRange(location: 0, length: 0), maxWidth: 320)
+        let data = try RichTextDocument.data(from: session.text)
+        let restored = try RichTextDocument.attributedString(from: data)
+
+        let (view, _) = makeView("")
+        view.setDocument(restored)
+        view.layoutIfNeeded()
+
+        let attachment = try XCTUnwrap(imageAttachment(in: view))
+        XCTAssertEqual(attachment.bounds.width, view.imageAvailableWidth, accuracy: 0.5, "载入后不沿用旧宽度，按当前编辑区铺满")
+        XCTAssertEqual(attachment.bounds.height / attachment.bounds.width, 0.5, accuracy: 0.01)
+    }
+
+    private func imageAttachment(in view: RichEditorTextView) -> ImageAttachment? {
+        var result: ImageAttachment?
+        view.textStorage.enumerateAttribute(
+            .attachment,
+            in: NSRange(location: 0, length: view.textStorage.length),
+            options: []
+        ) { value, _, stop in
+            guard let attachment = value as? ImageAttachment else { return }
+            result = attachment
+            stop.pointee = true
+        }
+        return result
     }
 }

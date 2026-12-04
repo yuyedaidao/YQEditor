@@ -169,10 +169,17 @@ final class TextEditingSessionTests: XCTestCase {
 
         let data = try RichTextDocument.data(from: session.text)
         let exported = try RichTextDocument.attributedString(from: data)
-        XCTAssertNil(strikethrough(exported, at: textRange.location), "勾选装饰是派生显示态，不应写进 RTFD")
+        XCTAssertEqual(exported.string, "买菜", "清单圆点是派生显示态，不应写进 RTFD")
+        XCTAssertNil(strikethrough(exported, at: 0), "勾选装饰是派生显示态，不应写进 RTFD")
 
         let reloaded = TextEditingSession()
         reloaded.setDocument(exported)
+        XCTAssertEqual(
+            reloaded.text.string,
+            "\u{FFFC}\t买菜",
+            "载入后只重建一个圆点，不能保留导出时的旧圆点"
+        )
+        XCTAssertEqual(reloaded.style(at: 0).checklistState, .checked)
         XCTAssertEqual(
             strikethrough(reloaded.text, at: textRange.location),
             NSUnderlineStyle.single.rawValue,
@@ -181,6 +188,29 @@ final class TextEditingSessionTests: XCTestCase {
 
         reloaded.toggleChecklist(in: NSRange(location: 0, length: 1))
         XCTAssertNil(strikethrough(reloaded.text, at: textRange.location), "取消勾选应能清掉重新推导出的装饰线")
+    }
+
+    func testChecklistMarkerExportKeepsImagesAtParagraphStart() throws {
+        let style = ParagraphStyle(textStyle: .body, listKind: .checklist)
+        let text = NSMutableAttributedString(
+            attachment: makeTestImageAttachment(width: 120, height: 80)
+        )
+        text.append(NSAttributedString(string: "正文"))
+        text.addAttributes(
+            [
+                RichTextAttribute.paragraphStyle: style.encoded,
+                .paragraphStyle: ParagraphEditing.makeParagraphStyle(for: style, theme: .notes)
+            ],
+            range: NSRange(location: 0, length: text.length)
+        )
+
+        let data = try RichTextDocument.data(from: text)
+        let restored = try RichTextDocument.attributedString(from: data)
+        var foundImage = false
+        restored.enumerateAttribute(.attachment, in: NSRange(location: 0, length: restored.length)) { value, _, _ in
+            if value is ImageAttachment { foundImage = true }
+        }
+        XCTAssertTrue(foundImage, "清单段落行首的正文图片不是圆点，导出时不能误删")
     }
 
     func testRTFDRejectsMismatchedParagraphStyleTable() throws {

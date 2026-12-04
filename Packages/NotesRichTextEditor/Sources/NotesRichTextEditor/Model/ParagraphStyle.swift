@@ -70,20 +70,32 @@ public enum RichTextDocument {
     private static let versionKey = "version"
 
     /// RTFD 读回来的附件是系统 `NSTextAttachment`（`image` 为 nil，只能按文件读），
-    /// 统一换成 SDK 的 `ImageAttachment`，否则重新载入后图片不显示也无法缩放。
-    private static func restoreImageAttachments(in text: NSMutableAttributedString) {
+    /// 统一换成 SDK 的 `ImageAttachment`，否则重新载入后图片不显示。
+    /// 这里不保留旧宽度：图片由编辑器首次布局按当前编辑区宽度重新铺满。
+    private static func restoreImageAttachments(
+        in text: NSMutableAttributedString,
+        thumbnailMaxPixelDimension: CGFloat
+    ) {
         let full = NSRange(location: 0, length: text.length)
         var replacements: [(NSRange, ImageAttachment)] = []
         text.enumerateAttribute(.attachment, in: full, options: []) { value, range, _ in
             guard
                 let attachment = value as? NSTextAttachment,
                 !(attachment is ImageAttachment),
-                let data = attachment.fileWrapper?.regularFileContents ?? attachment.contents,
-                let image = UIImage(data: data)
+                let data = attachment.fileWrapper?.regularFileContents ?? attachment.contents
             else { return }
-            let width = attachment.bounds.width > 0 ? attachment.bounds.width : image.size.width
-            let replacement = ImageAttachment(image: image, displayWidth: width, pngData: data)
-            replacement.bounds = attachment.bounds
+            guard let geometry = ImageMetadata.geometry(of: data) else { return }
+            guard let thumbnail = ImageDownsampler.thumbnail(
+                from: data,
+                maxPixelDimension: thumbnailMaxPixelDimension,
+                scale: 1
+            ) else { return }
+            let replacement = ImageAttachment(
+                thumbnail: thumbnail,
+                originalData: data,
+                pixelSize: geometry.pixelSize,
+                thumbnailMaxPixelDimension: thumbnailMaxPixelDimension
+            )
             replacements.append((range, replacement))
         }
         for (range, attachment) in replacements {
@@ -91,9 +103,12 @@ public enum RichTextDocument {
         }
     }
 
+
     public static func data(from attributedString: NSAttributedString) throws -> Data {
-        // 勾选装饰是派生显示态：导出前剥离，否则装饰会写进 RTFD，取消勾选时也无从区分手写删除线。
-        let exportable = strippingChecklistDecoration(attributedString)
+        // 清单圆点与勾选装饰都是派生显示态：导出前剥离，载入时按段落样式重建。
+        // 若把圆点写进 RTFD，系统会把它展开成普通图片附件，载入时再补一个，
+        // 就会出现两个圆点并把正文整体后移。
+        let exportable = strippingDerivedContent(attributedString)
         let range = NSRange(location: 0, length: exportable.length)
         let rtfd = try exportable.data(
             from: range,
@@ -110,7 +125,10 @@ public enum RichTextDocument {
         return try PropertyListSerialization.data(fromPropertyList: payload, format: .binary, options: 0)
     }
 
-    public static func attributedString(from data: Data) throws -> NSAttributedString {
+    public static func attributedString(
+        from data: Data,
+        thumbnailMaxPixelDimension: CGFloat = EditorTheme.notes.maxImageThumbnailPixelDimension
+    ) throws -> NSAttributedString {
         guard
             let payload = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
             let rtfd = payload[rtfdKey] as? Data
@@ -124,7 +142,10 @@ public enum RichTextDocument {
         guard let styles = payload[stylesKey] as? [String] else { return string }
 
         let mutable = NSMutableAttributedString(attributedString: string)
-        restoreImageAttachments(in: mutable)
+        restoreImageAttachments(
+            in: mutable,
+            thumbnailMaxPixelDimension: max(thumbnailMaxPixelDimension, 1)
+        )
         let paragraphs = ParagraphEditing.paragraphRanges(in: mutable)
         // 段落数与样式表不一致说明文件损坏（旧版本、换行被规范化）；按序号 zip 会静默错位到邻段。
         guard styles.isEmpty || styles.count == paragraphs.count else {
@@ -138,9 +159,16 @@ public enum RichTextDocument {
         return mutable
     }
 
-    /// 剥掉勾选装饰（带标记的删除线 + 标记本身），返回副本；手写删除线不受影响。
-    private static func strippingChecklistDecoration(_ attributedString: NSAttributedString) -> NSAttributedString {
+    /// 剥掉清单派生内容（勾选装饰与行首圆点），返回副本；手写删除线与正文图片不受影响。
+    private static func strippingDerivedContent(_ attributedString: NSAttributedString) -> NSAttributedString {
         let mutable = NSMutableAttributedString(attributedString: attributedString)
+        stripChecklistDecoration(in: mutable)
+        stripChecklistMarkers(in: mutable)
+        return mutable
+    }
+
+    /// 剥掉勾选装饰（带标记的删除线 + 标记本身），返回副本；手写删除线不受影响。
+    private static func stripChecklistDecoration(in mutable: NSMutableAttributedString) {
         let full = NSRange(location: 0, length: mutable.length)
         var decorated: [NSRange] = []
         mutable.enumerateAttribute(RichTextAttribute.checklistStrike, in: full, options: []) { value, range, _ in
@@ -151,6 +179,23 @@ public enum RichTextDocument {
             mutable.removeAttribute(.strikethroughStyle, range: range)
             mutable.removeAttribute(RichTextAttribute.checklistStrike, range: range)
         }
-        return mutable
+    }
+
+    /// 删除清单段落行首的圆点附件与紧随其后的制表符；从后往前处理，避免段落范围失效。
+    private static func stripChecklistMarkers(in mutable: NSMutableAttributedString) {
+        for paragraph in ParagraphEditing.paragraphRanges(in: mutable).reversed() {
+            guard paragraph.length > 0 else { continue }
+            let style = ParagraphEditing.style(in: mutable, at: paragraph.location)
+            guard style.listKind == .checklist else { continue }
+            guard mutable.attribute(.attachment, at: paragraph.location, effectiveRange: nil) is ChecklistAttachment
+            else { continue }
+
+            var length = 1
+            if paragraph.length > 1,
+               (mutable.string as NSString).character(at: paragraph.location + 1) == 0x09 {
+                length = 2
+            }
+            mutable.deleteCharacters(in: NSRange(location: paragraph.location, length: length))
+        }
     }
 }

@@ -11,7 +11,7 @@ SDK 只负责**编辑**：文档以 `NSAttributedString` 形式进出，存哪�
 - **五种行内强调**：粗体、斜体、下划线、删除线、高亮标记。
 - **文字颜色**：任意颜色写入 `.foregroundColor`，RTFD 往返保留，换主题/勾选清单都不会覆盖。
 - **缩进**：0…5 级。
-- **图文混排**：插入图片后独占一个段落，拖拽四角等比缩放，可删除；插入时按长边 2048 降采样。
+- **图文混排**：插入图片后独占一个段落，按编辑区可用宽度等比显示，可删除；编辑器只绘制缩略图，点击后由宿主查看完整原图。
 - **系统格式工具条**：`UIToolbar` 作为 `inputAccessoryView`，胶囊由 iOS 26 的玻璃背景提供；一格一个动作（格式、核对清单、列表、减/增缩进、粗体、斜体、下划线、删除线、高亮、插图、撤销、重做），条目多于一屏时横向滑动。可以用 `toolbarItems` 只挑其中几个并决定顺序。玻璃胶囊高 48pt（容器 50pt），工具条总高 54pt，胶囊底离键盘约 6pt。
 - **系统格式面板**：`UITextFormattingViewController`（iOS 18+）承载样式条、粗体/斜体/下划线/删除线、文字颜色、列表与缩进，状态跟随光标位置实时联动。
 - **撤销 / 重做**：接入系统 `UndoManager`，支持摇一摇撤销。
@@ -71,9 +71,11 @@ struct MyEditor: View {
 | 参数 | 说明 |
 | --- | --- |
 | `attributedText` | 文档内容双向绑定，编辑后回传最新值 |
-| `theme` | 字形、配色、缩进步长、图片默认宽度，默认 `EditorTheme.notes` |
+| `theme` | 字形、配色、缩进步长与图片像素上限，默认 `EditorTheme.notes` |
 | `imageToInsert` | 想插入图片时把 `UIImage` 放进这个绑定，编辑器消费后自动置空；不传则不显示插入按钮 |
+| `imageDataToInsert` | 相册原始压缩数据入口；优先于 `imageToInsert`，避免主线程重新编码大图 |
 | `onInsertImageRequest` | 用户点工具条图片按钮时的回调，由你弹相册 |
+| `onImageTap` | 用户点击正文图片时回调完整原图，由宿主展示查看器 |
 | `toolbarItems` | 工具条上摆哪些 `ToolbarItem`，默认 `.allCases`（全摆），顺序即显示顺序 |
 
 需要更细的控制时可以直接用内核：
@@ -112,7 +114,7 @@ Packages/NotesRichTextEditor/
     Public/                  RichEditorView、EditorCommand
     Model/                   ParagraphStyle、EditorTheme、ParagraphEditing（纯函数）
     Core/                    TextEditingSession（编辑内核）
-    Layout/                  附件、图片降采样、缩放视图
+    Layout/                  附件、图片降采样
     Views/                   RichEditorTextView、FormatToolbar、TextFormattingPanel
   Tests/NotesRichTextEditorTests/
 ```
@@ -133,6 +135,13 @@ xcodebuild test -scheme NotesRichTextEditor -destination 'platform=iOS Simulator
 cd ../..
 xcodebuild -scheme YQEditor -destination 'platform=iOS Simulator,name=iPhone 17' build
 ```
+
+## 图片性能
+
+- 编辑器内为每张图片生成缩略图：目标像素 = min(显示宽度 × 屏幕倍率, 1024)，并从压缩数据直接解码，不会先解出完整原图。
+- 原始压缩数据随 RTFD 保存；只有用户点击图片时才解码原图。
+- 纯滚动不会重新生成缩略图；旋转、分屏、Dynamic Type 导致宽度变化时才刷新。
+- Demo 右上角「插入两张测试大图」可生成两张 4000×3000 图片，用于复测滚动。
 
 ## 已知限制
 

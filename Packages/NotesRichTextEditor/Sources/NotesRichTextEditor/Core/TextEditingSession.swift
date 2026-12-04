@@ -198,13 +198,66 @@ public final class TextEditingSession: NSObject {
     /// 在选区插入图片（独占一段）。返回插入后的光标位置。
     @discardableResult
     public func insertImage(_ image: UIImage, at range: NSRange, maxWidth: CGFloat) -> Int {
-        let downsampled = ImageDownsampler.downsampledImage(image, maxPixelDimension: theme.maxImagePixelDimension)
-        guard let pngData = downsampled.pngData() else { return range.location }
-        let ratio = downsampled.size.height / max(downsampled.size.width, 1)
-        // view 未完成布局时 maxWidth 可能为 0 或负；宽度下限避免算出零/负宽度的附件。
-        let width = max(min(maxWidth * theme.defaultImageWidthRatio, downsampled.size.width), 1)
-        let attachment = ImageAttachment(image: downsampled, displayWidth: width, pngData: pngData)
-        attachment.bounds = CGRect(x: 0, y: 0, width: width, height: width * ratio)
+        let pixelSize = CGSize(
+            width: max(image.size.width * image.scale, 1),
+            height: max(image.size.height * image.scale, 1)
+        )
+        // 没有原始文件数据时才编码一次；Demo 的相册路径走下方 `insertImage(data:)`。
+        guard let originalData = image.pngData() ?? image.jpegData(compressionQuality: 0.95) else {
+            return range.location
+        }
+        return insertImage(
+            originalData: originalData,
+            pixelSize: pixelSize,
+            at: range,
+            maxWidth: maxWidth
+        )
+    }
+
+    /// 用相册得到的原始压缩数据插入图片，避免再次编码原图。
+    @discardableResult
+    public func insertImage(
+        originalData: Data,
+        at range: NSRange,
+        maxWidth: CGFloat
+    ) -> Int {
+        guard let geometry = ImageMetadata.geometry(of: originalData) else { return range.location }
+        return insertImage(
+            originalData: originalData,
+            pixelSize: geometry.pixelSize,
+            at: range,
+            maxWidth: maxWidth
+        )
+    }
+
+    /// 图片插入的共用路径：只解码缩略图，原图压缩数据原样保留。
+    @discardableResult
+    private func insertImage(
+        originalData: Data,
+        pixelSize: CGSize,
+        at range: NSRange,
+        maxWidth: CGFloat
+    ) -> Int {
+        let scale = ImageDownsampler.fallbackScale
+        let targetWidth = maxWidth > 0 ? maxWidth : pixelSize.width
+        let thumbnailBudget = min(targetWidth * scale, theme.maxImageThumbnailPixelDimension)
+        guard let thumbnail = ImageDownsampler.thumbnail(
+            from: originalData,
+            maxPixelDimension: max(thumbnailBudget, 1),
+            scale: 1
+        ) else { return range.location }
+
+        let attachment = ImageAttachment(
+            thumbnail: thumbnail,
+            originalData: originalData,
+            pixelSize: pixelSize,
+            thumbnailMaxPixelDimension: theme.maxImageThumbnailPixelDimension
+        )
+        // 视图未完成布局时 maxWidth 可能为 0 或负；此时保留图片自身尺寸作为中性初值，
+        // 首次布局会按编辑区实际宽度重新铺满。
+        if maxWidth > 0 {
+            attachment.updateDisplayWidth(maxWidth)
+        }
 
         let safe = safeRange(range)
         let scope = affectedScope(for: safe)

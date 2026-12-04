@@ -6,20 +6,26 @@ public struct RichEditorView: UIViewRepresentable {
     @Binding private var attributedText: NSAttributedString
     private let theme: EditorTheme
     private let imageToInsert: Binding<UIImage?>?
+    private let imageDataToInsert: Binding<Data?>?
     private let onInsertImageRequest: (() -> Void)?
+    private let onImageTap: ((UIImage) -> Void)?
     private let toolbarItems: [ToolbarItem]
 
     public init(
         attributedText: Binding<NSAttributedString>,
         theme: EditorTheme = .notes,
         imageToInsert: Binding<UIImage?>? = nil,
+        imageDataToInsert: Binding<Data?>? = nil,
         onInsertImageRequest: (() -> Void)? = nil,
+        onImageTap: ((UIImage) -> Void)? = nil,
         toolbarItems: [ToolbarItem] = ToolbarItem.allCases
     ) {
         self._attributedText = attributedText
         self.theme = theme
         self.imageToInsert = imageToInsert
+        self.imageDataToInsert = imageDataToInsert
         self.onInsertImageRequest = onInsertImageRequest
+        self.onImageTap = onImageTap
         self.toolbarItems = toolbarItems
     }
 
@@ -34,6 +40,7 @@ public struct RichEditorView: UIViewRepresentable {
             context.coordinator.updateBinding(attributed)
         }
         view.onInsertImageRequest = onInsertImageRequest
+        view.onImageTap = onImageTap
         view.toolbarItems = toolbarItems
         return view
     }
@@ -41,6 +48,7 @@ public struct RichEditorView: UIViewRepresentable {
     public func updateUIView(_ uiView: RichEditorTextView, context: Context) {
         context.coordinator.parent = self
         uiView.onInsertImageRequest = onInsertImageRequest
+        uiView.onImageTap = onImageTap
         if uiView.toolbarItems != toolbarItems {
             uiView.toolbarItems = toolbarItems
         }
@@ -55,7 +63,11 @@ public struct RichEditorView: UIViewRepresentable {
         }
         // 必须同步置空：插入会触发 onTextChange → 重绘 → 再进 updateUIView，
         // 延迟清空会让同一次重绘里把同一张图插入两次。
-        if let imageToInsert, let image = imageToInsert.wrappedValue {
+        // 原始数据优先：它能保留相册原文件，避免先编码成新的 PNG/JPEG。
+        if let imageDataToInsert, let data = imageDataToInsert.wrappedValue {
+            uiView.insertImage(originalData: data)
+            imageDataToInsert.wrappedValue = nil
+        } else if let imageToInsert, let image = imageToInsert.wrappedValue {
             uiView.insertImage(image)
             imageToInsert.wrappedValue = nil
         }

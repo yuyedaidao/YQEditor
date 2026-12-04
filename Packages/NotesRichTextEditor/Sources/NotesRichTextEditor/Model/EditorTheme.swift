@@ -10,7 +10,9 @@ public struct EditorTheme: Sendable, Equatable {
     public var checklistUncheckedColor: UIColor
     public var listIndentPerLevel: CGFloat
     public var listMarkerGap: CGFloat
-    public var defaultImageWidthRatio: CGFloat
+    /// 编辑器内缩略图的最长边像素上限。原图不受此值影响。
+    public var maxImageThumbnailPixelDimension: CGFloat
+    /// 保留的兼容配置。编辑器不再用它压缩原图；原图会完整存档，显示图由缩略图上限控制。
     public var maxImagePixelDimension: CGFloat
 
     public init(
@@ -22,7 +24,7 @@ public struct EditorTheme: Sendable, Equatable {
         checklistUncheckedColor: UIColor = .tertiaryLabel,
         listIndentPerLevel: CGFloat = 22,
         listMarkerGap: CGFloat = 24,
-        defaultImageWidthRatio: CGFloat = 0.7,
+        maxImageThumbnailPixelDimension: CGFloat = 1024,
         maxImagePixelDimension: CGFloat = 2048
     ) {
         self.backgroundColor = backgroundColor
@@ -33,7 +35,7 @@ public struct EditorTheme: Sendable, Equatable {
         self.checklistUncheckedColor = checklistUncheckedColor
         self.listIndentPerLevel = listIndentPerLevel
         self.listMarkerGap = listMarkerGap
-        self.defaultImageWidthRatio = defaultImageWidthRatio
+        self.maxImageThumbnailPixelDimension = maxImageThumbnailPixelDimension
         self.maxImagePixelDimension = maxImagePixelDimension
     }
 

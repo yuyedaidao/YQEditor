@@ -11,6 +11,8 @@ public final class RichEditorTextView: UITextView, UITextViewDelegate, UIGesture
     public var onTextChange: ((NSAttributedString) -> Void)?
     /// 请求插入图片：由宿主决定来源（相册、相机等）。
     public var onInsertImageRequest: (() -> Void)?
+    /// 用户点击正文图片时回调完整原图，由宿主展示查看器。
+    public var onImageTap: ((UIImage) -> Void)?
 
     private let session: TextEditingSession
     private let toolbar = FormatToolbar()
@@ -34,11 +36,11 @@ public final class RichEditorTextView: UITextView, UITextViewDelegate, UIGesture
 
     private var activeUndoManager: UndoManager? { undoManagerOverride ?? undoManager }
 
-    /// 图片缩放浮层：图片本身由 TextKit 原生绘制，这里只画四个角点手柄。
-    private let imageOverlay = ImageResizeOverlay()
+    /// 清单圆点点击手势。保存引用，供代理区分它与文本视图自身的滚动手势。
+    private lazy var checklistTapGesture = makeChecklistTapGesture()
 
-    /// 测试用：手柄是否可见。
-    var imageOverlayVisibleForTesting: Bool { !imageOverlay.isHidden }
+    /// 上次图片重排使用的宽度。宽度没变时跳过附件遍历，避免长文档在每次布局都全量扫描。
+    private var lastImageLayoutWidth: CGFloat = 0
 
     public init(theme: EditorTheme = .notes) {
         self.theme = theme
@@ -53,12 +55,12 @@ public final class RichEditorTextView: UITextView, UITextViewDelegate, UIGesture
         toolbar.onShowFormatPanel = { [weak self] in self?.presentFormatPanel() }
         backgroundColor = theme.backgroundColor
         textContainerInset = UIEdgeInsets(top: 16, left: 16, bottom: 24, right: 16)
+        // 只设 textContainerInset 不会扩大可滚动范围，最后一行会被键盘上的工具条压住。
+        // 同步补齐 contentInset.bottom，给文末留出可上滚的余量。
+        contentInset.bottom = textContainerInset.bottom
         self.theme = theme
         applyTheme()
-        addGestureRecognizer(makeChecklistTapGesture())
-        imageOverlay.onWidthChange = { [weak self] width in self?.applyImageWidth(width) }
-        imageOverlay.onWidthCommit = { [weak self] from, to in self?.commitImageWidth(from: from, to: to) }
-        addSubview(imageOverlay)
+        addGestureRecognizer(checklistTapGesture)
         accessibilityLabel = EditorStrings.editorLabel
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (view: RichEditorTextView, _) in
             view.handleContentSizeCategoryChange()
@@ -124,16 +126,35 @@ public final class RichEditorTextView: UITextView, UITextViewDelegate, UIGesture
 
     /// 插入图片（独占一段），宿主拿到图片后调用。
     public func insertImage(_ image: UIImage) {
+        insertImage(originalData: nil, image: image)
+    }
+
+    /// 插入相册原始数据；优先保留原文件，避免主线程再次编码大图。
+    public func insertImage(originalData: Data) {
+        insertImage(originalData: originalData, image: nil)
+    }
+
+    private func insertImage(originalData: Data?, image: UIImage?) {
         guard markedTextRange == nil else { return }
         let selection = selectedRange
-        let caret = session.insertImage(
-            image,
-            at: selection,
-            maxWidth: bounds.width - textContainerInset.left - textContainerInset.right
-        )
+        let caret: Int
+        if let originalData {
+            caret = session.insertImage(
+                originalData: originalData,
+                at: selection,
+                maxWidth: imageAvailableWidth
+            )
+        } else if let image {
+            caret = session.insertImage(
+                image,
+                at: selection,
+                maxWidth: imageAvailableWidth
+            )
+        } else {
+            return
+        }
         syncFromSession()
         selectedRange = NSRange(location: min(caret, textStorage.length), length: 0)
-        updateImageOverlay()
         recordUndo(beforeSelection: selection)
         notifyChange()
         refreshToolbarState()
@@ -181,7 +202,12 @@ public final class RichEditorTextView: UITextView, UITextViewDelegate, UIGesture
         )
         isSyncing = false
         updateTypingAttributes()
-        updateImageOverlay()
+        // 整段替换后附件可能是新实例；下一次布局必须重新套用当前宽度，
+        // 不能因为宽度没变就沿用旧缓存尺寸。
+        lastImageLayoutWidth = 0
+        // 换文档时视图尺寸没变，系统不会重新走 layoutSubviews；这里主动重排一次，
+        // 保证 RTFD 载入的图片不会停留在序列化时的旧尺寸。
+        updateImageAttachmentsForCurrentWidth(force: true)
     }
 
     private func syncSessionFromView() {
@@ -365,72 +391,54 @@ public final class RichEditorTextView: UITextView, UITextViewDelegate, UIGesture
         syncFromSession()
     }
 
-    // MARK: - 图片缩放
+    // MARK: - 图片布局
 
-    /// 当前选区（含零长光标）落在哪个图片附件上。
-    private func selectedImageAttachment() -> ImageAttachment? {
-        let selection = selectedRange
-        guard textStorage.length > 0 else { return nil }
-        let probe = selection.length > 0
-            ? selection
-            : NSRange(location: min(selection.location, textStorage.length - 1), length: 1)
-        let clamped = NSIntersectionRange(probe, NSRange(location: 0, length: textStorage.length))
-        guard clamped.length > 0 else { return nil }
-        return textStorage.attribute(.attachment, at: clamped.location, effectiveRange: nil) as? ImageAttachment
-    }
-
-    /// 手柄只在图片字符被选中（或光标停在图片上）时出现，位置取 TextKit 2 的排版片段。
-    private func updateImageOverlay() {
-        guard let attachment = selectedImageAttachment(),
-              let rect = attachmentRect(attachment),
-              rect.width > 0, rect.height > 0 else {
-            imageOverlay.isHidden = true
-            return
+    /// 图片可占用的排版宽度：文本容器宽度减左右行内边距，与正文左右边缘对齐。
+    var imageAvailableWidth: CGFloat {
+        let contentWidth: CGFloat
+        if textContainer.size.width > 0 {
+            contentWidth = textContainer.size.width - textContainer.lineFragmentPadding * 2
+        } else {
+            contentWidth = bounds.width - textContainerInset.left - textContainerInset.right
         }
-        imageOverlay.frame = rect
-        imageOverlay.isHidden = false
-        imageOverlay.setNeedsLayout()
+        guard contentWidth.isFinite, contentWidth > 0 else { return 1 }
+        return contentWidth
     }
 
-    /// 附件所在排版片段在 text view 坐标里的位置（片段坐标以 text container 原点为准）。
-    private func attachmentRect(_ attachment: ImageAttachment) -> CGRect? {
-        guard let layoutManager = textLayoutManager,
-              let range = ImageSelection.range(of: attachment, in: textStorage),
-              let location = layoutManager.location(layoutManager.documentRange.location, offsetBy: range.location),
-              let fragment = layoutManager.textLayoutFragment(for: location) else { return nil }
-        return fragment.layoutFragmentFrame.offsetBy(dx: textContainerInset.left, dy: textContainerInset.top)
-    }
-
-    private func applyImageWidth(_ width: CGFloat) {
-        guard let attachment = selectedImageAttachment() else { return }
-        let ratio = max(attachment.bitmap.size.height, 1) / max(attachment.bitmap.size.width, 1)
-        attachment.bounds = CGRect(x: 0, y: 0, width: width, height: width * ratio)
-        invalidateLayoutForWholeDocument()
-        updateImageOverlay()
-    }
-
-    /// 拖拽结束才登记撤销，中间过程不入栈。
-    private func commitImageWidth(from: CGFloat, to: CGFloat) {
-        guard let undoManager = activeUndoManager else { return }
-        undoManager.registerUndo(withTarget: self, selector: #selector(restoreImageWidth(_:)), object: NSNumber(value: Double(from)))
-        _ = to
-    }
-
-    @objc private func restoreImageWidth(_ width: NSNumber) {
-        let current = selectedImageAttachment()?.bounds.width ?? 0
-        applyImageWidth(CGFloat(truncating: width))
-        activeUndoManager?.registerUndo(withTarget: self, selector: #selector(restoreImageWidth(_:)), object: NSNumber(value: Double(current)))
-        notifyChange()
-    }
-
-    private func invalidateLayoutForWholeDocument() {
-        guard let layoutManager = textLayoutManager, let contents = layoutManager.textContentManager else { return }
+    /// 让所有图片跟随编辑区宽度铺满；首次布局、旋转、分屏与 Dynamic Type 都经过这里。
+    /// 纯滚动不改变宽度，因此这里不会重复解码缩略图。
+    private func updateImageAttachmentsForCurrentWidth(force: Bool = false) {
+        guard textStorage.length > 0 else { return }
+        let width = imageAvailableWidth
+        guard force || abs(width - lastImageLayoutWidth) > 0.5 else { return }
+        lastImageLayoutWidth = width
+        var didChange = false
+        var didRefreshThumbnail = false
+        let scale = max(traitCollection.displayScale, 1)
+        textStorage.enumerateAttribute(
+            .attachment,
+            in: NSRange(location: 0, length: textStorage.length),
+            options: []
+        ) { value, _, _ in
+            guard let attachment = value as? ImageAttachment else { return }
+            didChange = attachment.updateDisplayWidth(width) || didChange
+            // 只有宽度真的变化、或首次布局时才可能重建缩略图。
+            // 纯滚动不会改变宽度，因此这里不会反复解码。
+            didRefreshThumbnail = attachment.refreshThumbnail(
+                displayWidth: width,
+                scale: scale
+            ) || didRefreshThumbnail
+        }
+        guard didChange || didRefreshThumbnail,
+              let layoutManager = textLayoutManager,
+              let contents = layoutManager.textContentManager else { return }
+        // 附件 bounds 是排版输入，TextKit 不会自动重新折行；整篇失效一次最稳妥。
         layoutManager.invalidateLayout(for: contents.documentRange)
     }
 
     override public func layoutSubviews() {
         super.layoutSubviews()
-        updateImageOverlay()
+        updateImageAttachmentsForCurrentWidth()
     }
 
     // MARK: - 清单点击
@@ -445,7 +453,11 @@ public final class RichEditorTextView: UITextView, UITextViewDelegate, UIGesture
     }
 
     /// 只有触点落在清单圆点上时，自定义 tap 才参与竞争。
+    ///
+    /// iOS 27 会把文本视图内部的拖拽/滚动手势也交给这个代理；它们不是自定义 tap 时
+    /// 必须放行，否则普通上下拖拽被拒绝，表现为编辑区无法滚动。
     public func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard gestureRecognizer === checklistTapGesture else { return true }
         guard textStorage.length > 0 else { return false }
         let index = offset(from: beginningOfDocument, to: closestPosition(to: touch.location(in: self)) ?? beginningOfDocument)
         return [index, index - 1].contains { index in
@@ -473,7 +485,6 @@ public final class RichEditorTextView: UITextView, UITextViewDelegate, UIGesture
             location: min(selection.location, textStorage.length),
             length: min(selection.length, max(textStorage.length - min(selection.location, textStorage.length), 0))
         )
-        updateImageOverlay()
         recordUndo(beforeSelection: selection)
         notifyChange()
         refreshToolbarState()
@@ -499,7 +510,27 @@ public final class RichEditorTextView: UITextView, UITextViewDelegate, UIGesture
         guard !isSyncing else { return }
         updateTypingAttributes()
         refreshToolbarState()
-        updateImageOverlay()
+    }
+
+    /// 图片的单击查看走系统文本项主操作，不额外安装会抢占滚动/选区的 tap 手势。
+    /// 默认菜单（复制、删除等）保持不变；只有图片附件的单击被接管。
+    public func textView(
+        _ textView: UITextView,
+        primaryActionFor textItem: UITextItem,
+        defaultAction: UIAction
+    ) -> UIAction? {
+        guard case .textAttachment(let attachment) = textItem.content,
+              let imageAttachment = attachment as? ImageAttachment,
+              onImageTap != nil else { return defaultAction }
+        return UIAction { [weak self] _ in self?.handleImageTap(imageAttachment) }
+    }
+
+    /// 图片点击的可测执行路径：只解码原图并回调，不移动选区、不改文档。
+    @discardableResult
+    func handleImageTap(_ attachment: ImageAttachment) -> Bool {
+        guard let image = attachment.decodedOriginalImage() else { return false }
+        onImageTap?(image)
+        return true
     }
 
     public func textView(
