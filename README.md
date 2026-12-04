@@ -4,6 +4,8 @@
 
 SDK 只负责**编辑**：文档以 `NSAttributedString` 形式进出，存哪里、怎么同步、要不要多设备，由接入方决定。
 
+完整接入文档见 [`docs/SDK.md`](docs/SDK.md)。
+
 ## 能力
 
 - **五种段落样式**：标题、小标题、副标题、正文、等宽样式，随 Dynamic Type 缩放。
@@ -11,7 +13,7 @@ SDK 只负责**编辑**：文档以 `NSAttributedString` 形式进出，存哪�
 - **五种行内强调**：粗体、斜体、下划线、删除线、高亮标记。
 - **文字颜色**：任意颜色写入 `.foregroundColor`，RTFD 往返保留，换主题/勾选清单都不会覆盖。
 - **缩进**：0…5 级。
-- **图文混排**：插入图片后独占一个段落，按编辑区可用宽度等比显示，可删除；编辑器只绘制缩略图，点击后由宿主查看完整原图。
+- **图文混排**：插入图片后独占一个段落，按编辑区可用宽度等比显示，可删除；编辑器只绘制缩略图，点击后通过 `onImageTap` 把完整原图交给宿主查看。
 - **系统格式工具条**：`UIToolbar` 作为 `inputAccessoryView`，胶囊由 iOS 26 的玻璃背景提供；一格一个动作（格式、核对清单、列表、减/增缩进、粗体、斜体、下划线、删除线、高亮、插图、撤销、重做），条目多于一屏时横向滑动。可以用 `toolbarItems` 只挑其中几个并决定顺序。玻璃胶囊高 48pt（容器 50pt），工具条总高 54pt，胶囊底离键盘约 6pt。
 - **系统格式面板**：`UITextFormattingViewController`（iOS 18+）承载样式条、粗体/斜体/下划线/删除线、文字颜色、列表与缩进，状态跟随光标位置实时联动。
 - **撤销 / 重做**：接入系统 `UndoManager`，支持摇一摇撤销。
@@ -72,7 +74,7 @@ struct MyEditor: View {
 | --- | --- |
 | `attributedText` | 文档内容双向绑定，编辑后回传最新值 |
 | `theme` | 字形、配色、缩进步长与图片像素上限，默认 `EditorTheme.notes` |
-| `imageToInsert` | 想插入图片时把 `UIImage` 放进这个绑定，编辑器消费后自动置空；不传则不显示插入按钮 |
+| `imageToInsert` | 想插入图片时把 `UIImage` 放进这个绑定，编辑器消费后自动置空 |
 | `imageDataToInsert` | 相册原始压缩数据入口；优先于 `imageToInsert`，避免主线程重新编码大图 |
 | `onInsertImageRequest` | 用户点工具条图片按钮时的回调，由你弹相册 |
 | `onImageTap` | 用户点击正文图片时回调完整原图，由宿主展示查看器 |
@@ -87,7 +89,7 @@ session.setList(.checklist, in: NSRange(location: 0, length: 2))
 session.setList(.numbered, in: NSRange(location: 0, length: 2))
 session.toggleEmphasis(.highlight, in: NSRange(location: 0, length: 2))
 session.indent(delta: 1, in: NSRange(location: 0, length: 2))
-session.insertImage(uiImage, at: session.text.length)
+session.insertImage(image, at: NSRange(location: session.text.length, length: 0), maxWidth: 320)
 
 let view = RichEditorTextView(theme: .notes)
 view.setDocument(session.text)
