@@ -1,7 +1,9 @@
-import NotesRichTextEditor
+import ImageIO
+import YQEditor
 import PhotosUI
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 /// 单页编辑器 Demo：验证段落样式、强调、列表、清单、图片、撤销与中文输入。
 struct DemoEditorView: View {
@@ -13,6 +15,7 @@ struct DemoEditorView: View {
     @State private var isInspectorPresented = false
     @State private var viewedImage: UIImage?
     @State private var pendingLargeImages: [Data]?
+    @State private var isGeneratingLargeImages = false
 
     private let theme = EditorTheme.notes
 
@@ -24,7 +27,16 @@ struct DemoEditorView: View {
                 imageToInsert: $imageToInsert,
                 imageDataToInsert: $imageDataToInsert,
                 onInsertImageRequest: { isPickerPresented = true },
-                onImageTap: { image in viewedImage = image }
+                onImageTap: { content in
+                    Task {
+                        let image = await Task.detached(priority: .userInitiated) {
+                            content.decodedOriginalImage()
+                        }.value
+                        if let image {
+                            viewedImage = image
+                        }
+                    }
+                }
             )
             .navigationTitle("备忘录")
             .navigationBarTitleDisplayMode(.inline)
@@ -93,11 +105,19 @@ struct DemoEditorView: View {
 
     /// 测试入口：生成两张 4000×3000 的压缩图，复现滚动绘制压力。
     private func insertTwoLargeImages() {
-        pendingLargeImages = [
-            makeLargeTestImageData(seed: 0),
-            makeLargeTestImageData(seed: 1)
-        ]
-        insertTwoLargeImagesIfNeeded()
+        guard !isGeneratingLargeImages, pendingLargeImages == nil else { return }
+        isGeneratingLargeImages = true
+        Task {
+            let images = await Task.detached(priority: .userInitiated) {
+                [
+                    Self.makeLargeTestImageData(seed: 0),
+                    Self.makeLargeTestImageData(seed: 1)
+                ]
+            }.value
+            pendingLargeImages = images
+            isGeneratingLargeImages = false
+            insertTwoLargeImagesIfNeeded()
+        }
     }
 
     private func insertTwoLargeImagesIfNeeded() {
@@ -107,19 +127,58 @@ struct DemoEditorView: View {
         imageDataToInsert = data
     }
 
-    private func makeLargeTestImageData(seed: Int) -> Data {
-        let size = CGSize(width: 4000, height: 3000)
-        let format = UIGraphicsImageRendererFormat.default()
-        format.scale = 1
-        format.opaque = true
-        let colors: [UIColor] = [.systemTeal, .systemOrange]
-        let image = UIGraphicsImageRenderer(size: size, format: format).image { context in
-            colors[seed % colors.count].setFill()
-            context.fill(CGRect(origin: .zero, size: size))
-            UIColor.white.withAlphaComponent(0.35).setFill()
-            context.fill(CGRect(x: 160, y: 160, width: 3680, height: 2680))
+    private nonisolated static func makeLargeTestImageData(seed: Int) -> Data {
+        let width = 4000
+        let height = 3000
+        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(
+                data: nil,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: colorSpace,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              ) else {
+            return Data()
         }
-        return image.jpegData(compressionQuality: 0.92) ?? Data()
+
+        let colors: [[CGFloat]] = [
+            [0.0, 0.72, 0.72, 1.0],
+            [1.0, 0.58, 0.0, 1.0]
+        ]
+        guard let fill = CGColor(
+            colorSpace: colorSpace,
+            components: colors[seed % colors.count]
+        ), let inset = CGColor(
+            colorSpace: colorSpace,
+            components: [1.0, 1.0, 1.0, 0.35]
+        ) else {
+            return Data()
+        }
+
+        context.setFillColor(fill)
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        context.setFillColor(inset)
+        context.fill(CGRect(x: 160, y: 160, width: 3680, height: 2680))
+
+        guard let image = context.makeImage() else { return Data() }
+        let data = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(
+            data,
+            UTType.jpeg.identifier as CFString,
+            1,
+            nil
+        ) else {
+            return Data()
+        }
+        CGImageDestinationAddImage(
+            destination,
+            image,
+            [kCGImageDestinationLossyCompressionQuality: 0.92] as CFDictionary
+        )
+        guard CGImageDestinationFinalize(destination) else { return Data() }
+        return data as Data
     }
 }
 

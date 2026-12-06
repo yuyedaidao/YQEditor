@@ -1,10 +1,10 @@
-# NotesRichTextEditor SDK 使用文档
+# YQEditor SDK 使用文档
 
 本文面向准备把 YQEditor 接入自己 App 的 iOS 开发者，覆盖安装、SwiftUI/UIKit 两种接入方式、公开 API、编辑语义、图片处理、主题、持久化、底层内核以及常见问题。
 
 文档内容以当前仓库实现为准：
 
-- 包名与模块名：`NotesRichTextEditor`
+- 包名与模块名：`YQEditor`
 - 最低系统：iOS 26.0（仅 iPhone）
 - 语言与工具链：Swift 6，Xcode 26 及以上
 - 排版引擎：TextKit 2
@@ -31,7 +31,7 @@ SDK 不负责：
 
 ### 2.1 作为本地 Swift Package 接入
 
-仓库内自带本地包：`Packages/NotesRichTextEditor`。
+仓库内自带本地包：`Packages/YQEditor`。
 
 在 Xcode 中选择 `File > Add Package Dependencies… > Add Local…`，选中该目录。
 
@@ -49,13 +49,13 @@ let package = Package(
     ],
     dependencies: [
         // 路径按宿主工程与 YQEditor 的相对位置调整。
-        .package(path: "../YQEditor/Packages/NotesRichTextEditor")
+        .package(path: "../YQEditor/Packages/YQEditor")
     ],
     targets: [
         .target(
             name: "YourFeature",
             dependencies: [
-                .product(name: "NotesRichTextEditor", package: "NotesRichTextEditor")
+                .product(name: "YQEditor", package: "YQEditor")
             ]
         )
     ]
@@ -65,7 +65,7 @@ let package = Package(
 ### 2.2 在代码中导入
 
 ```swift
-import NotesRichTextEditor
+import YQEditor
 ```
 
 ### 2.3 工程检查项
@@ -83,7 +83,7 @@ import NotesRichTextEditor
 
 ```swift
 import SwiftUI
-import NotesRichTextEditor
+import YQEditor
 
 struct EditorScreen: View {
     // 文档是唯一的数据源：编辑器修改后会回写这个绑定。
@@ -110,7 +110,7 @@ struct EditorScreen: View {
 ```swift
 import SwiftUI
 import PhotosUI
-import NotesRichTextEditor
+import YQEditor
 
 struct EditorScreen: View {
     @State private var text = NSAttributedString(string: "开始写点什么")
@@ -133,9 +133,13 @@ struct EditorScreen: View {
                     // 用户点工具条图片按钮时，由宿主决定图片来自相册、相机还是文件。
                     isPickerPresented = true
                 },
-                onImageTap: { image in
-                    // 编辑器只显示缩略图；这里拿到的是完整原图，由宿主展示查看器。
-                    viewedImage = image
+                onImageTap: { content in
+                    // 编辑器只显示缓存缩略图；原图解码由宿主决定线程和时机。
+                    Task {
+                        viewedImage = await Task.detached(priority: .userInitiated) {
+                            content.decodedOriginalImage()
+                        }.value
+                    }
                 }
             )
             .navigationTitle("备忘录")
@@ -204,7 +208,7 @@ public init(
     imageToInsert: Binding<UIImage?>? = nil,
     imageDataToInsert: Binding<Data?>? = nil,
     onInsertImageRequest: (() -> Void)? = nil,
-    onImageTap: ((UIImage) -> Void)? = nil,
+    onImageTap: ((ImageAttachmentContent) -> Void)? = nil,
     toolbarItems: [ToolbarItem] = ToolbarItem.allCases
 )
 ```
@@ -216,7 +220,7 @@ public init(
 | `imageToInsert` | `Binding<UIImage?>?` | `nil` | 插入 `UIImage` 的入口。SDK 会自行编码；适合图片来自内存或相机。消费后置 `nil`。 |
 | `imageDataToInsert` | `Binding<Data?>?` | `nil` | 插入原始压缩数据的入口，优先级高于 `imageToInsert`。推荐相册场景使用。消费后置 `nil`。 |
 | `onInsertImageRequest` | `(() -> Void)?` | `nil` | 用户点工具条图片按钮时回调。SDK 不弹相册，由宿主弹。 |
-| `onImageTap` | `((UIImage) -> Void)?` | `nil` | 用户单击正文图片时回调完整原图。为 `nil` 时保留系统默认文本菜单行为。 |
+| `onImageTap` | `((ImageAttachmentContent) -> Void)?` | `nil` | 用户单击正文图片时回调压缩原图内容。宿主可调用 `decodedOriginalImage()` 在后台解码。为 `nil` 时保留系统默认文本菜单行为。 |
 | `toolbarItems` | `[ToolbarItem]` | `.allCases` | 工具条上显示哪些按钮，数组顺序即从左到右的显示顺序。 |
 
 ### 4.2 绑定回写行为
@@ -224,6 +228,7 @@ public init(
 - 用户输入、格式命令、撤销/重做、清单勾选、图片插入都会触发 `attributedText` 回写。
 - `setDocument`/外部绑定替换不会触发“用户编辑”回调（SwiftUI 层通过绑定感知）。
 - 外部改写 `attributedText` 会调用 `setDocument`，并清空撤销栈。不要在每次输入回调里再改写绑定（例如过滤、重新拼装），否则可能打断撤销与输入法组合。
+- 编辑器会记录自己刚发布的绑定值；SwiftUI 延迟到下一个更新周期再调用 `updateUIView` 时，不会把同一份内容重新整篇安装进 TextKit，从而避免重建当前视口内的图片附件。
 - 如果外部内容与当前文档完全相等，SDK 会跳过重载，不会产生额外开销。
 
 ### 4.3 工具条条目
@@ -268,7 +273,7 @@ RichEditorView(
 
 ```swift
 import UIKit
-import NotesRichTextEditor
+import YQEditor
 
 final class EditorViewController: UIViewController {
     private let editor = RichEditorTextView(theme: .notes)
@@ -298,9 +303,14 @@ final class EditorViewController: UIViewController {
             self?.presentImagePicker()
         }
 
-        // 点击正文图片：宿主展示原图。
-        editor.onImageTap = { [weak self] image in
-            self?.presentImage(image)
+        // 点击正文图片：宿主在后台解码原图。
+        editor.onImageTap = { [weak self] content in
+            Task {
+                let image = await Task.detached(priority: .userInitiated) {
+                    content.decodedOriginalImage()
+                }.value
+                self?.presentImage(image)
+            }
         }
     }
 
@@ -312,7 +322,7 @@ final class EditorViewController: UIViewController {
         // 使用 UIImagePickerController 或 PHPickerViewController。
     }
 
-    private func presentImage(_ image: UIImage) {
+    private func presentImage(_ image: UIImage?) {
         // 展示完整原图。
     }
 }
@@ -341,7 +351,7 @@ editor.insertImage(image)
 | `insertImage(originalData:)` | 在光标处插入原始压缩数据，避免二次编码。 |
 | `onTextChange` | 文档变化回调。 |
 | `onInsertImageRequest` | 工具条图片按钮回调。 |
-| `onImageTap` | 正文图片单击回调。 |
+| `onImageTap` | 正文图片单击回调，参数为 `ImageAttachmentContent`。 |
 | `toolbarItems` | 运行时调整工具条条目。 |
 
 注意：
@@ -494,29 +504,42 @@ editor.perform(.redo)
 
 - 图片独占一个段落；如果光标不在行首，会自动先断行。
 - 图片按编辑区可用宽度等比铺满，不按原图像素宽度截断。
-- 编辑器只绘制缩略图；点击图片时才解码完整原图。
+- 编辑器通过 view provider 和缓存缩略图显示图片；点击图片后才由宿主按需解码完整原图。
 - 图片作为文本附件存在，可以像普通字符一样删除（系统文本菜单的删除、退格等）。
 - 插入失败（数据损坏、无法读取图片元数据）时不会修改文档，方法返回原光标位置。
 
 ### 7.2 缩略图与性能
 
-- 缩略图通过 `CGImageSource` 在解码阶段采样，不会先解出一张完整大图。
+- 图片由 `NSTextAttachmentViewProvider` 承载，缓存位图直接绑定到 `CALayer.contents`，滚动时不再调用 TextKit 的逐帧图像绘制。
+- 图片层优先由 TextKit layout fragment 托管。UIKit 偶发漏挂同一批新增附件时，编辑器只把缺失的 provider view 放入随内容滚动的兜底层，并按 fragment 几何定位；已挂载的图片不会重复叠加。
+- 连续插入或从视口外插入图片时，只对新增图片段落做局部布局，并在目标不在视口内时自动滚入；不需要用户先手动滚动。
+- 普通输入、粘贴、删除、撤销和输入法提交后，编辑器只在当前视口内做幂等对账；同一个附件始终复用稳定的 provider view。TextKit 若临时摘除、隐藏视图或清空图层，下一次主线程校验会直接恢复，不依赖用户滚动。
+- 拖拽或减速滚动结束时，编辑器会对当前视口再执行一次幂等补挂；滚动进入新视口不会留下高度存在但内容空白的图片区域。
+- 编辑区宽度变化时合并为一次布局更新，不逐附件回写 `bounds`。
+- 缩略图通过 `CGImageSource` 在后台解码阶段采样，不会先解出一张完整大图。
 - 目标像素 = `min(显示宽度 × 屏幕倍率, maxImageThumbnailPixelDimension)`。
+- 缩略图使用 64 项 / 64 MB 的有界缓存；相同内容和目标尺寸的并发请求只生成一次。
 - 原图压缩数据始终完整保存，只有在用户点击查看时才解码。
-- 纯滚动不会重建缩略图；旋转、分屏、Dynamic Type 导致宽度变化时才刷新。
+- 纯滚动不会解码原图、重建缩略图或失效全文档布局；旋转、分屏、Dynamic Type 导致宽度变化时才请求新尺寸。
+- 回归测试覆盖连续插入、视口外插入、普通编辑、输入法提交，以及编辑后两张 4000×3000 图片的 40 次往返滚动；验证图片无需手动滚动即出现且不消失、缩略图生成次数不增加、原图解码次数为 0，且图片层持续复用同一 `CGImage`。
 - 主题里的 `maxImagePixelDimension` 是保留的兼容字段，当前编辑器不再用它压缩原图；真正控制编辑器绘制成本的是 `maxImageThumbnailPixelDimension`。
 
 ### 7.3 点击查看原图
 
 ```swift
-editor.onImageTap = { image in
-    // image 是完整原图，不是缩略图。
-    showImageViewer(image)
+editor.onImageTap = { content in
+    Task {
+        let image = await Task.detached(priority: .userInitiated) {
+            content.decodedOriginalImage()
+        }.value
+        showImageViewer(image)
+    }
 }
 ```
 
 - 回调只在用户单击图片附件时触发。
 - 回调不会移动光标，也不会修改文档。
+- 回调参数 `ImageAttachmentContent` 持有压缩原图和元数据；`decodedOriginalImage()` 不在排版、滚动或缩略图路径中调用。
 - `onImageTap` 为 `nil` 时，图片保留系统默认文本菜单行为。
 - SDK 不提供图片查看器，缩放、双击、保存等交互由宿主实现。
 
@@ -798,7 +821,7 @@ public enum ImageDownsampler {
 
 - `downsampledImage` 用于普通 `UIImage` 的等比降采样。
 - `thumbnail(from:maxPixelDimension:scale:)` 从压缩数据直接采样，适合大图。
-- `ImageAttachment` 同时持有缩略图（`thumbnail`，只读）、原图数据（`originalData`）和原图像素尺寸（`pixelSize`）。
+- `ImageAttachment` 持有原图压缩数据（`originalData`）、原图像素尺寸（`pixelSize`）和不可变内容 `content`；`thumbnail` 仅用于兼容读取，实际显示由 view provider 和共享缩略图缓存驱动。
 - `ChecklistAttachment` 是清单圆点附件，状态由段落样式驱动。
 
 一般宿主不需要直接构造这两个附件；只有在自定义渲染、导入导出或测试时才需要。
@@ -931,14 +954,14 @@ let text = try RichTextDocument.attributedString(from: data)
 构建 SDK：
 
 ```bash
-cd Packages/NotesRichTextEditor
-xcodebuild -scheme NotesRichTextEditor -destination 'generic/platform=iOS Simulator' build
+cd Packages/YQEditor
+xcodebuild -scheme YQEditor -destination 'generic/platform=iOS Simulator' build
 ```
 
 跑 SDK 测试：
 
 ```bash
-xcodebuild test -scheme NotesRichTextEditor \
+xcodebuild test -scheme YQEditor \
   -destination 'platform=iOS Simulator,name=iPhone 17'
 ```
 
@@ -947,7 +970,7 @@ xcodebuild test -scheme NotesRichTextEditor \
 跑 Demo：
 
 ```bash
-xcodebuild -scheme YQEditor \
+xcodebuild -scheme YQEditorDemo \
   -destination 'platform=iOS Simulator,name=iPhone 17' build
 ```
 

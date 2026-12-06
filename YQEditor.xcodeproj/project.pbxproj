@@ -7,11 +7,11 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		55F2602C30C1972A00C59A67 /* NotesRichTextEditor in Frameworks */ = {isa = PBXBuildFile; productRef = A10000000000000000001001 /* NotesRichTextEditor */; };
+		55F2602C30C1972A00C59A67 /* YQEditor in Frameworks */ = {isa = PBXBuildFile; productRef = A10000000000000000001001 /* YQEditor */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
-		A1000000000000000000D001 /* YQEditor.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = YQEditor.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A1000000000000000000D001 /* YQEditorDemo.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = YQEditorDemo.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -27,7 +27,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				55F2602C30C1972A00C59A67 /* NotesRichTextEditor in Frameworks */,
+				55F2602C30C1972A00C59A67 /* YQEditor in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -53,7 +53,7 @@
 		A1000000000000000000C003 /* Products */ = {
 			isa = PBXGroup;
 			children = (
-				A1000000000000000000D001 /* YQEditor.app */,
+				A1000000000000000000D001 /* YQEditorDemo.app */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -61,9 +61,9 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
-		A1000000000000000000E001 /* YQEditor */ = {
+		A1000000000000000000E001 /* YQEditorDemo */ = {
 			isa = PBXNativeTarget;
-			buildConfigurationList = A1000000000000000000F001 /* Build configuration list for PBXNativeTarget "YQEditor" */;
+			buildConfigurationList = A1000000000000000000F001 /* Build configuration list for PBXNativeTarget "YQEditorDemo" */;
 			buildPhases = (
 				A1000000000000000000B002 /* Sources */,
 				A1000000000000000000B001 /* Frameworks */,
@@ -76,12 +76,12 @@
 			fileSystemSynchronizedGroups = (
 				A1000000000000000000A001 /* Demo */,
 			);
-			name = YQEditor;
+			name = YQEditorDemo;
 			packageProductDependencies = (
-				A10000000000000000001001 /* NotesRichTextEditor */,
+				A10000000000000000001001 /* YQEditor */,
 			);
-			productName = YQEditor;
-			productReference = A1000000000000000000D001 /* YQEditor.app */;
+			productName = YQEditorDemo;
+			productReference = A1000000000000000000D001 /* YQEditorDemo.app */;
 			productType = "com.apple.product-type.application";
 		};
 /* End PBXNativeTarget section */
@@ -110,14 +110,14 @@
 			mainGroup = A1000000000000000000C001;
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
-				A10000000000000000003001 /* XCLocalSwiftPackageReference "Packages/NotesRichTextEditor" */,
+				A10000000000000000003001 /* XCLocalSwiftPackageReference "Packages/YQEditor" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = A1000000000000000000C003 /* Products */;
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
-				A1000000000000000000E001 /* YQEditor */,
+				A1000000000000000000E001 /* YQEditorDemo */,
 			);
 		};
 /* End PBXProject section */
@@ -209,7 +209,7 @@
 				DEVELOPMENT_TEAM = 97F5F2AF3C;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_CFBundleDisplayName = YQEditor;
+				INFOPLIST_KEY_CFBundleDisplayName = YQEditorDemo;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -238,7 +238,7 @@
 				DEVELOPMENT_TEAM = 97F5F2AF3C;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_CFBundleDisplayName = YQEditor;
+				INFOPLIST_KEY_CFBundleDisplayName = YQEditorDemo;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -270,7 +270,7 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
-		A1000000000000000000F001 /* Build configuration list for PBXNativeTarget "YQEditor" */ = {
+		A1000000000000000000F001 /* Build configuration list for PBXNativeTarget "YQEditorDemo" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				A10000000000000000004003 /* Debug */,
@@ -282,17 +282,17 @@
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
-		A10000000000000000003001 /* XCLocalSwiftPackageReference "Packages/NotesRichTextEditor" */ = {
+		A10000000000000000003001 /* XCLocalSwiftPackageReference "Packages/YQEditor" */ = {
 			isa = XCLocalSwiftPackageReference;
-			relativePath = Packages/NotesRichTextEditor;
+			relativePath = Packages/YQEditor;
 		};
 /* End XCLocalSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
-		A10000000000000000001001 /* NotesRichTextEditor */ = {
+		A10000000000000000001001 /* YQEditor */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = A10000000000000000003001 /* XCLocalSwiftPackageReference "Packages/NotesRichTextEditor" */;
-			productName = NotesRichTextEditor;
+			package = A10000000000000000003001 /* XCLocalSwiftPackageReference "Packages/YQEditor" */;
+			productName = YQEditor;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};
