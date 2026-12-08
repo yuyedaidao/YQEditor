@@ -17,7 +17,8 @@
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		A1000000000000000000A001 /* Demo */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
-			path = Demo;
+			// 工程自身就在 Demo/ 里，同步根就是这个目录。
+			path = ".";
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -37,17 +38,9 @@
 		A1000000000000000000C001 = {
 			isa = PBXGroup;
 			children = (
-				A1000000000000000000C002 /* Packages */,
 				A1000000000000000000A001 /* Demo */,
 				A1000000000000000000C003 /* Products */,
 			);
-			sourceTree = "<group>";
-		};
-		A1000000000000000000C002 /* Packages */ = {
-			isa = PBXGroup;
-			children = (
-			);
-			path = Packages;
 			sourceTree = "<group>";
 		};
 		A1000000000000000000C003 /* Products */ = {
@@ -110,7 +103,7 @@
 			mainGroup = A1000000000000000000C001;
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
-				A10000000000000000003001 /* XCLocalSwiftPackageReference "Packages/YQEditor" */,
+				A10000000000000000003001 /* XCLocalSwiftPackageReference ".." */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = A1000000000000000000C003 /* Products */;
@@ -282,16 +275,17 @@
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
-		A10000000000000000003001 /* XCLocalSwiftPackageReference "Packages/YQEditor" */ = {
+		A10000000000000000003001 /* XCLocalSwiftPackageReference ".." */ = {
 			isa = XCLocalSwiftPackageReference;
-			relativePath = Packages/YQEditor;
+			// 仓库根就是 YQEditor 包；Demo/ 下看是上一级。
+			relativePath = "..";
 		};
 /* End XCLocalSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
 		A10000000000000000001001 /* YQEditor */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = A10000000000000000003001 /* XCLocalSwiftPackageReference "Packages/YQEditor" */;
+			package = A10000000000000000003001 /* XCLocalSwiftPackageReference ".." */;
 			productName = YQEditor;
 		};
 /* End XCSwiftPackageProductDependency section */

@@ -26,18 +26,31 @@ SDK 只负责**编辑**：文档以 `NSAttributedString` 形式进出，存哪�
 
 ## 接入
 
-仓库内自带本地包：`Packages/YQEditor`。
-
-在 Xcode 里 `File > Add Package Dependencies… > Add Local…` 选择该目录，或直接写进 `Package.swift`：
+仓库根目录就是 Swift Package，可以直接按 URL 添加：
 
 ```swift
 dependencies: [
-    .package(path: "../YQEditor/Packages/YQEditor")
+    .package(url: "https://github.com/yuyedaidao/YQEditor.git", from: "0.1.0")
 ],
 targets: [
     .target(name: "YourFeature", dependencies: ["YQEditor"])
 ]
 ```
+
+Xcode 里也可以用 `File > Add Package Dependencies…` 粘贴上面的 URL。
+
+需要跟改本地代码时，先 clone 本仓库，再改用本地路径：
+
+```swift
+dependencies: [
+    .package(path: "../YQEditor")
+],
+targets: [
+    .target(name: "YourFeature", dependencies: ["YQEditor"])
+]
+```
+
+或者在 Xcode 里 `File > Add Package Dependencies… > Add Local…` 选中本仓库根目录。
 
 ## 最小示例
 
@@ -109,16 +122,17 @@ let restored = try RichTextDocument.attributedString(from: data) // 读回来
 ## 目录结构
 
 ```
-YQEditor.xcodeproj            Demo 工程
-Demo/                         单页编辑器 Demo
-Packages/YQEditor/
-  Sources/YQEditor/
-    Public/                  RichEditorView、EditorCommand
-    Model/                   ParagraphStyle、EditorTheme、ParagraphEditing（纯函数）
-    Core/                    TextEditingSession（编辑内核）
-    Layout/                  附件、图片降采样
-    Views/                   RichEditorTextView、FormatToolbar、TextFormattingPanel
-  Tests/YQEditorTests/
+Package.swift                 SDK 的包定义（仓库根即包）
+Sources/YQEditor/
+  Public/                  RichEditorView、EditorCommand
+  Model/                   ParagraphStyle、EditorTheme、ParagraphEditing（纯函数）
+  Core/                    TextEditingSession（编辑内核）
+  Layout/                  附件、图片降采样
+  Views/                   RichEditorTextView、FormatToolbar、TextFormattingPanel
+Tests/YQEditorTests/
+Demo/
+  YQEditor.xcodeproj            Demo 工程（以本地包方式引用仓库根）
+  YQEditorApp.swift、DemoEditorView.swift    单页编辑器 Demo
 ```
 
 编辑内核 `TextEditingSession` 与 `ParagraphEditing` 是纯逻辑，不依赖视图；视图层只做「把触摸与键盘事件翻译成内核调用 + 把结果渲染出来」。
@@ -126,16 +140,15 @@ Packages/YQEditor/
 ## 开发
 
 ```bash
-# 构建 SDK
-cd Packages/YQEditor
+# 构建 SDK（在仓库根目录）
 xcodebuild -scheme YQEditor -destination 'generic/platform=iOS Simulator' build
 
 # 跑测试
 xcodebuild test -scheme YQEditor -destination 'platform=iOS Simulator,name=iPhone 17'
 
 # 跑 Demo
-cd ../..
-xcodebuild -scheme YQEditorDemo -destination 'platform=iOS Simulator,name=iPhone 17' build
+xcodebuild -project Demo/YQEditor.xcodeproj -scheme YQEditorDemo \
+  -destination 'platform=iOS Simulator,name=iPhone 17' build
 ```
 
 ## 图片性能

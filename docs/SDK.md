@@ -29,13 +29,9 @@ SDK 不负责：
 
 ## 2. 安装
 
-### 2.1 作为本地 Swift Package 接入
+### 2.1 从 GitHub 安装
 
-仓库内自带本地包：`Packages/YQEditor`。
-
-在 Xcode 中选择 `File > Add Package Dependencies… > Add Local…`，选中该目录。
-
-或者在宿主工程的 `Package.swift` 中声明：
+仓库根目录就是 Swift Package，在宿主工程的 `Package.swift` 中声明：
 
 ```swift
 // swift-tools-version: 6.0
@@ -48,8 +44,7 @@ let package = Package(
         .iOS("26.0")
     ],
     dependencies: [
-        // 路径按宿主工程与 YQEditor 的相对位置调整。
-        .package(path: "../YQEditor/Packages/YQEditor")
+        .package(url: "https://github.com/yuyedaidao/YQEditor.git", from: "0.1.0")
     ],
     targets: [
         .target(
@@ -62,13 +57,27 @@ let package = Package(
 )
 ```
 
-### 2.2 在代码中导入
+在 Xcode 里则是 `File > Add Package Dependencies…`，粘贴上面的仓库 URL。
+
+### 2.2 作为本地 Swift Package 接入
+
+需要在同一台机器上跟改 SDK 源码时，先 clone 本仓库，再在 Xcode 中选择 `File > Add Package Dependencies… > Add Local…`，选中仓库根目录。
+
+或者在宿主工程的 `Package.swift` 中声明（路径按实际情况调整）：
+
+```swift
+dependencies: [
+    .package(path: "../YQEditor")
+]
+```
+
+### 2.3 在代码中导入
 
 ```swift
 import YQEditor
 ```
 
-### 2.3 工程检查项
+### 2.4 工程检查项
 
 接入前确认：
 
@@ -951,10 +960,9 @@ let text = try RichTextDocument.attributedString(from: data)
 
 ## 15. 构建与测试
 
-构建 SDK：
+构建 SDK（在仓库根目录）：
 
 ```bash
-cd Packages/YQEditor
 xcodebuild -scheme YQEditor -destination 'generic/platform=iOS Simulator' build
 ```
 
@@ -970,7 +978,7 @@ xcodebuild test -scheme YQEditor \
 跑 Demo：
 
 ```bash
-xcodebuild -scheme YQEditorDemo \
+xcodebuild -project Demo/YQEditor.xcodeproj -scheme YQEditorDemo \
   -destination 'platform=iOS Simulator,name=iPhone 17' build
 ```
 
