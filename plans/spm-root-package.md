@@ -53,7 +53,7 @@ YQEditor/
 - [x] 4. 改 `docs/SDK.md` §2 与 §15
 - [x] 5. 跑 Verification 1–4
 - [x] 6. 跑 Verification 5（URL 安装演练）
-- [ ] 7. 提交后打 `0.1.0` tag 并推送（最后一步，执行前与你确认）
+- [x] 7. 提交后打 `0.1.0` tag 并推送（最后一步，执行前与你确认）
 
 ## Verification
 
