@@ -1,25 +1,27 @@
 import UIKit
 
-/// 键盘上方的格式工具条：系统 `UIToolbar`，玻璃背景与圆角由 iOS 26 提供。
+/// 键盘上方的格式工具条：系统 `UIToolbar`。
 ///
-/// 内容是一个 `UIBarButtonItem(customView:)` 里的横向按钮行：只有这样所有按钮才会合并成
-/// 一整条胶囊（参考图的样子）。用多个独立 `UIBarButtonItem` 时，系统会给每个按钮各发一块
-/// 玻璃，变成一堆圆球；`fixedSpace` 撑宽又会把它们挤进「•••」溢出菜单。条目多于一屏时靠
-/// 行内的 `UIScrollView` 横滑，系统工具条自己只会做溢出菜单，不会做滚动。
+/// iOS 26+ 使用 `sharesBackground = true` 由系统渲染整条液态玻璃胶囊；
+/// iOS 18–25 自动降级为带系统毛玻璃材质与柔和描边的圆角胶囊，保持与备忘录一致的视觉层次。
 @MainActor
 final class FormatToolbar: UIToolbar {
-    var onCommand: ((EditorCommand) -> Void)?
+    var onCommand: ((YQEditorCommand) -> Void)?
     /// 「格式」按钮只上报点击：格式面板由持有编辑器的宿主视图呈现。
     var onShowFormatPanel: (() -> Void)?
     /// 选中态着色，跟随主题（系统面板的样式条 / 粗体也是这个金色）。
-    var selectionTintColor: UIColor = EditorTheme.notes.tintColor
+    var selectionTintColor: UIColor = YQEditorTheme.notes.tintColor
+    /// 工具条文案与无障碍名称；运行时切换会自动重建按钮与菜单并恢复高亮状态。
+    var localization: YQEditorLocalization {
+        didSet {
+            guard localization != oldValue else { return }
+            rebuildButtons()
+        }
+    }
 
     /// 参考图里胶囊左右各留 7pt；单格里图标 22pt，中心间距约 74pt。
     private static let horizontalInset: CGFloat = 7
     private static let cellWidth: CGFloat = 74
-    /// 玻璃胶囊贴着 `UIBarButtonItem` 的 customView 画，所以胶囊高度 = 容器高度（实测玻璃再内缩 1pt/边）。
-    /// 参考图胶囊 ≈50pt、离键盘 5–6pt。实测多出来的高度全落在胶囊**下方**（上方只留 ~1.7pt），
-    /// 加上键盘顶部自己让出的 ~2pt，所以 3pt padding（总高 56）量出来才等于参考图的 5–6pt。
     fileprivate static let capsuleHeight: CGFloat = 50
     private static let verticalPadding: CGFloat = 2
     fileprivate static let barHeight = capsuleHeight + 2 * verticalPadding
@@ -27,9 +29,14 @@ final class FormatToolbar: UIToolbar {
     private let container = ToolbarContainer()
     private let scrollView = UIScrollView()
     private let row = UIStackView()
-    private var buttons: [ToolbarItem: UIButton] = [:]
+    private var buttons: [YQEditorToolbarItem: UIButton] = [:]
+    private var currentItems: [YQEditorToolbarItem] = []
+    private var lastState = YQEditorState()
 
-    private static let emphasisOf: [ToolbarItem: ParagraphEditing.Emphasis] = [
+    /// 仅供模块内单测校验去重后的实际按钮条目顺序。
+    var displayedItems: [YQEditorToolbarItem] { currentItems }
+
+    private static let emphasisOf: [YQEditorToolbarItem: YQParagraphEditing.Emphasis] = [
         .bold: .bold,
         .italic: .italic,
         .underline: .underline,
@@ -37,7 +44,11 @@ final class FormatToolbar: UIToolbar {
         .highlight: .highlight
     ]
 
-    init(items: [ToolbarItem] = ToolbarItem.allCases) {
+    init(
+        items: [YQEditorToolbarItem] = YQEditorToolbarItem.allCases,
+        localization: YQEditorLocalization = .system
+    ) {
+        self.localization = localization
         super.init(frame: CGRect(x: 0, y: 0, width: 0, height: Self.barHeight))
         autoresizingMask = .flexibleWidth
 
@@ -65,7 +76,16 @@ final class FormatToolbar: UIToolbar {
         fill.isActive = true
 
         let group = UIBarButtonItem(customView: container)
-        group.sharesBackground = true
+        if #available(iOS 26.0, *) {
+            group.sharesBackground = true
+        } else {
+            // iOS 18–25 降级：隐藏 UIToolbar 原生底色，由容器自绘系统毛玻璃圆角胶囊。
+            let transparentAppearance = UIToolbarAppearance()
+            transparentAppearance.configureWithTransparentBackground()
+            standardAppearance = transparentAppearance
+            scrollEdgeAppearance = transparentAppearance
+            container.enableLegacyCapsuleChrome()
+        }
         self.items = [group]
         setItems(items)
         sizeToFit()
@@ -94,19 +114,36 @@ final class FormatToolbar: UIToolbar {
         CGSize(width: size.width, height: Self.barHeight)
     }
 
-    func setItems(_ items: [ToolbarItem]) {
+    /// 设置工具条按钮；自动保序去重，避免重复条目覆盖字典导致旧按钮选中态失灵。
+    func setItems(_ items: [YQEditorToolbarItem]) {
+        var seen: Set<YQEditorToolbarItem> = []
+        var deduplicated: [YQEditorToolbarItem] = []
+        for item in items {
+            if seen.insert(item).inserted {
+                deduplicated.append(item)
+            } else {
+                EditorLogger.editor.debug("FormatToolbar 忽略重复条目：\(item.rawValue, privacy: .public)")
+            }
+        }
+        currentItems = deduplicated
+        rebuildButtons()
+    }
+
+    private func rebuildButtons() {
         row.arrangedSubviews.forEach { $0.removeFromSuperview() }
         buttons.removeAll()
-        for item in items {
+        for item in currentItems {
             let button = makeButton(for: item)
             buttons[item] = button
             row.addArrangedSubview(button)
             button.widthAnchor.constraint(greaterThanOrEqualToConstant: Self.cellWidth).isActive = true
         }
         scrollView.setContentOffset(.zero, animated: false)
+        update(state: lastState)
     }
 
-    func update(state: EditorState) {
+    func update(state: YQEditorState) {
+        lastState = state
         // 不用 `isSelected` 表选中态：iOS 26 会给工具条上的选中按钮铺一块实心色块，
         // 而参考图只是图标本身变金色，所以只改 tintColor。
         for (item, button) in buttons {
@@ -121,13 +158,13 @@ final class FormatToolbar: UIToolbar {
         buttons[.redo]?.isEnabled = state.canRedo
     }
 
-    private func makeButton(for item: ToolbarItem) -> UIButton {
+    private func makeButton(for item: YQEditorToolbarItem) -> UIButton {
         let button = UIButton(type: .system)
         button.tintColor = .label
-        button.accessibilityLabel = EditorStrings.label(for: item)
+        button.accessibilityLabel = localization.label(for: item)
         switch item {
         case .format:
-            button.setTitle(EditorStrings.format, for: .normal)
+            button.setTitle(localization.format, for: .normal)
             button.setTitleColor(.label, for: .normal)
             button.addTarget(self, action: #selector(handleShowFormatPanel), for: .touchUpInside)
         case .lists:
@@ -158,7 +195,7 @@ final class FormatToolbar: UIToolbar {
         return button
     }
 
-    private static func symbol(for item: ToolbarItem) -> String {
+    private static func symbol(for item: YQEditorToolbarItem) -> String {
         switch item {
         case .bold: "bold"
         case .italic: "italic"
@@ -170,11 +207,11 @@ final class FormatToolbar: UIToolbar {
     }
 
     private func makeListsMenu() -> UIMenu {
-        let kinds: [(ParagraphStyle.ListKind, String)] = [
-            (.bulleted, EditorStrings.bulleted),
-            (.dashed, EditorStrings.dashed),
-            (.numbered, EditorStrings.numbered),
-            (.none, EditorStrings.noList)
+        let kinds: [(YQParagraphStyle.ListKind, String)] = [
+            (.bulleted, localization.bulleted),
+            (.dashed, localization.dashed),
+            (.numbered, localization.numbered),
+            (.none, localization.noList)
         ]
         return UIMenu(children: kinds.map { kind, title in
             UIAction(title: title) { [weak self] _ in self?.onCommand?(.setList(kind)) }
@@ -188,8 +225,28 @@ final class FormatToolbar: UIToolbar {
 /// customView 的宽度只能靠 `intrinsicContentSize` 报给工具条。
 private final class ToolbarContainer: UIView {
     var preferredWidth: CGFloat = 0
+    private var legacyBackdropView: UIVisualEffectView?
 
     override var intrinsicContentSize: CGSize {
         CGSize(width: preferredWidth, height: FormatToolbar.capsuleHeight)
+    }
+
+    /// iOS 18–25 降级胶囊底色：圆角毛玻璃 + 柔和边框。
+    func enableLegacyCapsuleChrome() {
+        guard legacyBackdropView == nil else { return }
+        let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterial))
+        blur.translatesAutoresizingMaskIntoConstraints = false
+        blur.layer.cornerRadius = FormatToolbar.capsuleHeight / 2
+        blur.clipsToBounds = true
+        blur.layer.borderWidth = 0.5
+        blur.layer.borderColor = UIColor.separator.withAlphaComponent(0.35).cgColor
+        insertSubview(blur, at: 0)
+        NSLayoutConstraint.activate([
+            blur.leadingAnchor.constraint(equalTo: leadingAnchor),
+            blur.trailingAnchor.constraint(equalTo: trailingAnchor),
+            blur.topAnchor.constraint(equalTo: topAnchor),
+            blur.bottomAnchor.constraint(equalTo: bottomAnchor)
+        ])
+        legacyBackdropView = blur
     }
 }

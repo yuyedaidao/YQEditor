@@ -3,14 +3,20 @@ import PackageDescription
 
 let package = Package(
     name: "YQEditor",
+    defaultLocalization: "zh-Hans",
     platforms: [
-        .iOS("26.0")
+        .iOS(.v18)
     ],
     products: [
         .library(name: "YQEditor", targets: ["YQEditor"])
     ],
     targets: [
-        .target(name: "YQEditor"),
+        .target(
+            name: "YQEditor",
+            resources: [
+                .process("Resources")
+            ]
+        ),
         .testTarget(name: "YQEditorTests", dependencies: ["YQEditor"])
     ]
 )

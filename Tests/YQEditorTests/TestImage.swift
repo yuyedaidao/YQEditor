@@ -1,4 +1,6 @@
+import ImageIO
 import UIKit
+import UniformTypeIdentifiers
 import XCTest
 @testable import YQEditor
 
@@ -18,18 +20,55 @@ func makeTestImageData(width: CGFloat, height: CGFloat) -> Data {
     return image.jpegData(compressionQuality: 0.9) ?? Data()
 }
 
-/// 测试用图片附件：保持与编辑器相同的缩略图/原图双层结构。
+/// 生成带指定 EXIF Orientation 的 JPEG 数据（例如 6 = 竖拍顺时针 90°）。
+func makeTestImageData(
+    width: CGFloat,
+    height: CGFloat,
+    orientation: CGImagePropertyOrientation,
+    utType: UTType = .jpeg
+) -> Data {
+    let image = makeTestImage(width: width, height: height)
+    guard let cgImage = image.cgImage else { return Data() }
+    let buffer = NSMutableData()
+    guard let destination = CGImageDestinationCreateWithData(
+        buffer,
+        utType.identifier as CFString,
+        1,
+        nil
+    ) else { return Data() }
+    let properties: [CFString: Any] = [
+        kCGImagePropertyOrientation: orientation.rawValue
+    ]
+    CGImageDestinationAddImage(destination, cgImage, properties as CFDictionary)
+    guard CGImageDestinationFinalize(destination) else { return Data() }
+    return buffer as Data
+}
+
+/// 将测试图片写入临时文件，用于验证磁盘流式读取 `.file(URL)` 路径。
+func makeTestImageFileURL(
+    width: CGFloat,
+    height: CGFloat,
+    orientation: CGImagePropertyOrientation = .up,
+    utType: UTType = .jpeg
+) throws -> URL {
+    let data = makeTestImageData(width: width, height: height, orientation: orientation, utType: utType)
+    let ext = utType.preferredFilenameExtension ?? "jpg"
+    let url = FileManager.default.temporaryDirectory
+        .appendingPathComponent("yqeditor-test-\(UUID().uuidString).\(ext)")
+    try data.write(to: url, options: .atomic)
+    return url
+}
+
+/// 测试用图片附件：保持与编辑器相同的按需数据源与懒加载结构。
 func makeTestImageAttachment(width: CGFloat, height: CGFloat) -> ImageAttachment {
     let data = makeTestImageData(width: width, height: height)
-    let thumbnail = ImageDownsampler.thumbnail(
-        from: data,
-        maxPixelDimension: 1024,
-        scale: 1
-    ) ?? makeTestImage(width: width, height: height)
-    return ImageAttachment(
-        thumbnail: thumbnail,
-        originalData: data,
+    let content = YQImageContent(
+        source: .data(data),
         pixelSize: CGSize(width: width, height: height),
+        contentType: UTType.jpeg.identifier
+    )
+    return ImageAttachment(
+        content: content,
         thumbnailMaxPixelDimension: 1024
     )
 }

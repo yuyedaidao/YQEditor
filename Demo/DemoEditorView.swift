@@ -8,24 +8,21 @@ import UniformTypeIdentifiers
 /// 单页编辑器 Demo：验证段落样式、强调、列表、清单、图片、撤销与中文输入。
 struct DemoEditorView: View {
     @State private var text = DemoContent.sample
-    @State private var imageToInsert: UIImage?
-    @State private var imageDataToInsert: Data?
+    @StateObject private var controller = YQEditorController()
     @State private var pickerItem: PhotosPickerItem?
     @State private var isPickerPresented = false
     @State private var isInspectorPresented = false
     @State private var viewedImage: UIImage?
-    @State private var pendingLargeImages: [Data]?
     @State private var isGeneratingLargeImages = false
 
-    private let theme = EditorTheme.notes
+    private let theme = YQEditorTheme.notes
 
     var body: some View {
         NavigationStack {
-            RichEditorView(
+            YQEditorView(
                 attributedText: $text,
+                controller: controller,
                 theme: theme,
-                imageToInsert: $imageToInsert,
-                imageDataToInsert: $imageDataToInsert,
                 onInsertImageRequest: { isPickerPresented = true },
                 onImageTap: { content in
                     Task {
@@ -70,20 +67,16 @@ struct DemoEditorView: View {
             .onChange(of: pickerItem) { _, item in
                 guard let item else { return }
                 Task {
-                    // 相册直接给原始压缩数据；编辑器会据此生成缩略图并保留原图，
-                    // 避免主线程再次编码大图。
+                    // 相册直接拿原始压缩数据并落盘为临时文件，经由 YQEditorController 直接插入，
+                    // 既避免主线程重新编码，也不让高清原图常驻内存。
                     if let data = try? await item.loadTransferable(type: Data.self),
-                       UIImage(data: data) != nil {
-                        imageDataToInsert = data
+                       let source = await Task.detached(priority: .userInitiated, operation: {
+                           Self.persistTemporaryImage(data: data)
+                       }).value {
+                        controller.insertImage(source: source)
                     }
                     pickerItem = nil
                 }
-            }
-            .onChange(of: imageDataToInsert) { _, data in
-                // 编辑器消费一批数据后通过 binding 置空；此时再排下一张，
-                // 避免两张图在同一个 SwiftUI 事务里同时解码。
-                guard data == nil, pendingLargeImages != nil else { return }
-                insertTwoLargeImagesIfNeeded()
             }
             .sheet(isPresented: $isInspectorPresented) {
                 ContentInspector(attributedText: text, theme: theme)
@@ -103,28 +96,36 @@ struct DemoEditorView: View {
         }
     }
 
-    /// 测试入口：生成两张 4000×3000 的压缩图，复现滚动绘制压力。
+    /// 测试入口：在后台生成两张 4000×3000 的压缩图并落盘，通过控制器直接插入。
     private func insertTwoLargeImages() {
-        guard !isGeneratingLargeImages, pendingLargeImages == nil else { return }
+        guard !isGeneratingLargeImages else { return }
         isGeneratingLargeImages = true
         Task {
             let images = await Task.detached(priority: .userInitiated) {
                 [
-                    Self.makeLargeTestImageData(seed: 0),
-                    Self.makeLargeTestImageData(seed: 1)
-                ]
+                    Self.persistTemporaryImage(data: Self.makeLargeTestImageData(seed: 0)),
+                    Self.persistTemporaryImage(data: Self.makeLargeTestImageData(seed: 1))
+                ].compactMap { $0 }
             }.value
-            pendingLargeImages = images
+            for source in images {
+                controller.insertImage(source: source)
+            }
             isGeneratingLargeImages = false
-            insertTwoLargeImagesIfNeeded()
         }
     }
 
-    private func insertTwoLargeImagesIfNeeded() {
-        guard var pendingLargeImages, !pendingLargeImages.isEmpty else { return }
-        let data = pendingLargeImages.removeFirst()
-        self.pendingLargeImages = pendingLargeImages.isEmpty ? nil : pendingLargeImages
-        imageDataToInsert = data
+    private nonisolated static func persistTemporaryImage(data: Data) -> YQImageDataSource? {
+        guard !data.isEmpty else { return nil }
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("YQEditorDemoImages", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let fileURL = directory.appendingPathComponent("\(UUID().uuidString).img")
+            try data.write(to: fileURL, options: .atomic)
+            return .file(fileURL)
+        } catch {
+            return .data(data)
+        }
     }
 
     private nonisolated static func makeLargeTestImageData(seed: Int) -> Data {
@@ -262,7 +263,7 @@ private struct ImageViewer: View {
 /// 展示 SDK 对外契约：文档是 `NSAttributedString`，段落属性可直接读取。
 private struct ContentInspector: View {
     let attributedText: NSAttributedString
-    let theme: EditorTheme
+    let theme: YQEditorTheme
 
     var body: some View {
         NavigationStack {
@@ -284,8 +285,8 @@ private struct ContentInspector: View {
     }
 
     private var paragraphs: [String] {
-        ParagraphEditing.paragraphRanges(in: attributedText).map { range in
-            let style = ParagraphEditing.style(in: attributedText, at: range.location)
+        YQParagraphEditing.paragraphRanges(in: attributedText).map { range in
+            let style = YQParagraphEditing.style(in: attributedText, at: range.location)
             let body = (attributedText.string as NSString)
                 .substring(with: range)
                 .trimmingCharacters(in: .newlines)
@@ -294,13 +295,13 @@ private struct ContentInspector: View {
     }
 
     private var rtfdSize: Int {
-        (try? RichTextDocument.data(from: attributedText).count) ?? 0
+        (try? YQEditorDocument.data(from: attributedText).count) ?? 0
     }
 }
 
 private enum DemoContent {
     static var sample: NSAttributedString {
-        let lines: [(String, ParagraphStyle.TextStyle)] = [
+        let lines: [(String, YQParagraphStyle.TextStyle)] = [
             ("文本编辑器 SDK", .title),
             ("段落样式、强调、列表、清单与图片，全部基于 TextKit 2。", .body),
             ("段落样式", .heading),
@@ -312,15 +313,15 @@ private enum DemoContent {
         ]
         let result = NSMutableAttributedString()
         for (text, textStyle) in lines {
-            let style = ParagraphStyle(textStyle: textStyle)
+            let style = YQParagraphStyle(textStyle: textStyle)
             let line = NSMutableAttributedString(
                 string: text + "\n",
                 attributes: [
-                    .font: EditorTheme.notes.font(for: textStyle, contentSizeCategory: .large),
-                    .foregroundColor: EditorTheme.notes.textColor
+                    .font: YQEditorTheme.notes.font(for: textStyle, contentSizeCategory: .large),
+                    .foregroundColor: YQEditorTheme.notes.textColor
                 ]
             )
-            ParagraphEditing.applyParagraphStyle(
+            YQParagraphEditing.applyParagraphStyle(
                 style,
                 to: line,
                 range: NSRange(location: 0, length: line.length),

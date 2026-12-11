@@ -7,21 +7,17 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		5555CEF230CBD16B0002CD88 /* DemoEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5555CEED30CBD16B0002CD88 /* DemoEditorView.swift */; };
+		5555CEF330CBD16B0002CD88 /* YQEditorApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5555CEEF30CBD16B0002CD88 /* YQEditorApp.swift */; };
 		55F2602C30C1972A00C59A67 /* YQEditor in Frameworks */ = {isa = PBXBuildFile; productRef = A10000000000000000001001 /* YQEditor */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		5555CEED30CBD16B0002CD88 /* DemoEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DemoEditorView.swift; sourceTree = "<group>"; };
+		5555CEEE30CBD16B0002CD88 /* YQEditor.xcodeproj */ = {isa = PBXFileReference; lastKnownFileType = "wrapper.pb-project"; path = YQEditor.xcodeproj; sourceTree = "<group>"; };
+		5555CEEF30CBD16B0002CD88 /* YQEditorApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = YQEditorApp.swift; sourceTree = "<group>"; };
 		A1000000000000000000D001 /* YQEditorDemo.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = YQEditorDemo.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
-
-/* Begin PBXFileSystemSynchronizedRootGroup section */
-		A1000000000000000000A001 /* Demo */ = {
-			isa = PBXFileSystemSynchronizedRootGroup;
-			// 工程自身就在 Demo/ 里，同步根就是这个目录。
-			path = ".";
-			sourceTree = "<group>";
-		};
-/* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
 		A1000000000000000000B001 /* Frameworks */ = {
@@ -35,10 +31,17 @@
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
+		5555CEF030CBD16B0002CD88 /* Products */ = {
+			isa = PBXGroup;
+			name = Products;
+			sourceTree = "<group>";
+		};
 		A1000000000000000000C001 = {
 			isa = PBXGroup;
 			children = (
-				A1000000000000000000A001 /* Demo */,
+				5555CEED30CBD16B0002CD88 /* DemoEditorView.swift */,
+				5555CEEE30CBD16B0002CD88 /* YQEditor.xcodeproj */,
+				5555CEEF30CBD16B0002CD88 /* YQEditorApp.swift */,
 				A1000000000000000000C003 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -65,9 +68,6 @@
 			buildRules = (
 			);
 			dependencies = (
-			);
-			fileSystemSynchronizedGroups = (
-				A1000000000000000000A001 /* Demo */,
 			);
 			name = YQEditorDemo;
 			packageProductDependencies = (
@@ -108,6 +108,12 @@
 			preferredProjectObjectVersion = 77;
 			productRefGroup = A1000000000000000000C003 /* Products */;
 			projectDirPath = "";
+			projectReferences = (
+				{
+					ProductGroup = 5555CEF030CBD16B0002CD88 /* Products */;
+					ProjectRef = 5555CEEE30CBD16B0002CD88 /* YQEditor.xcodeproj */;
+				},
+			);
 			projectRoot = "";
 			targets = (
 				A1000000000000000000E001 /* YQEditorDemo */,
@@ -130,6 +136,8 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				5555CEF230CBD16B0002CD88 /* DemoEditorView.swift in Sources */,
+				5555CEF330CBD16B0002CD88 /* YQEditorApp.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -277,8 +285,7 @@
 /* Begin XCLocalSwiftPackageReference section */
 		A10000000000000000003001 /* XCLocalSwiftPackageReference ".." */ = {
 			isa = XCLocalSwiftPackageReference;
-			// 仓库根就是 YQEditor 包；Demo/ 下看是上一级。
-			relativePath = "..";
+			relativePath = ..;
 		};
 /* End XCLocalSwiftPackageReference section */
 

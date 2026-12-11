@@ -5,8 +5,8 @@
 文档内容以当前仓库实现为准：
 
 - 包名与模块名：`YQEditor`
-- 最低系统：iOS 26.0（仅 iPhone）
-- 语言与工具链：Swift 6，Xcode 26 及以上
+- 最低系统：iOS 18.0（iOS 26+ 自动启用原生液态玻璃，iOS 18–25 自动毛玻璃降级）
+- 语言与工具链：Swift 6，Xcode 16 及以上
 - 排版引擎：TextKit 2
 
 ## 1. SDK 的职责边界
@@ -100,7 +100,7 @@ struct EditorScreen: View {
 
     var body: some View {
         NavigationStack {
-            RichEditorView(attributedText: $text)
+            YQEditorView(attributedText: $text)
                 .navigationTitle("备忘录")
                 .navigationBarTitleDisplayMode(.inline)
         }
@@ -108,9 +108,9 @@ struct EditorScreen: View {
 }
 ```
 
-`RichEditorView` 内部持有 `UITextView`，会自动获得键盘上方的格式工具条。宿主不需要手动创建工具条。
+`YQEditorView` 内部持有 `UITextView`，会自动获得键盘上方的格式工具条。宿主不需要手动创建工具条。
 
-布局提示：`UIViewRepresentable` 包装的 `UITextView` 没有可用的固有高度，应该放在能铺满屏幕的容器里，或显式给高度。不要把 `RichEditorView` 直接放进一个期望“内容自增高”的 `VStack`。
+布局提示：`UIViewRepresentable` 包装的 `UITextView` 没有可用的固有高度，应该放在能铺满屏幕的容器里，或显式给高度。不要把 `YQEditorView` 直接放进一个期望“内容自增高”的 `VStack`。
 
 ### 3.2 带图片插入的完整版本
 
@@ -124,9 +124,8 @@ import YQEditor
 struct EditorScreen: View {
     @State private var text = NSAttributedString(string: "开始写点什么")
 
-    // 二选一即可：优先使用原始压缩数据。
-    @State private var pendingImageData: Data?
-    @State private var pendingImage: UIImage?
+    // 使用 YQEditorController 驱动命令、插图、焦点、导出与状态订阅。
+    @StateObject private var controller = YQEditorController()
 
     @State private var pickerItem: PhotosPickerItem?
     @State private var isPickerPresented = false
@@ -134,10 +133,9 @@ struct EditorScreen: View {
 
     var body: some View {
         NavigationStack {
-            RichEditorView(
+            YQEditorView(
                 attributedText: $text,
-                imageToInsert: $pendingImage,
-                imageDataToInsert: $pendingImageData,
+                controller: controller,
                 onInsertImageRequest: {
                     // 用户点工具条图片按钮时，由宿主决定图片来自相册、相机还是文件。
                     isPickerPresented = true
@@ -163,16 +161,13 @@ struct EditorScreen: View {
 
                 Task {
                     do {
-                        guard let data = try await item.loadTransferable(type: Data.self),
-                              UIImage(data: data) != nil else {
-                            // 文件不是可解码图片，或读取失败：保持文档不变。
+                        guard let data = try await item.loadTransferable(type: Data.self) else {
                             pickerItem = nil
                             return
                         }
-                        // 交给 SDK 后，绑定会被自动置空。
-                        pendingImageData = data
+                        // 生产环境推荐先落盘并传 `controller.insertImage(fileURL:)`，由 ImageIO 按需流式降采样。
+                        controller.insertImage(originalData: data)
                     } catch {
-                        // 宿主可以在这里提示用户，例如 Toast 或 Alert。
                         print("读取相册图片失败：\(error)")
                     }
                     pickerItem = nil
@@ -200,37 +195,36 @@ struct EditorScreen: View {
 
 关键点：
 
-- `imageDataToInsert` 比 `imageToInsert` 优先，能保留相册原文件的压缩字节。
-- 两个绑定只设一个。若同时设置，SDK 会先消费数据，随后再消费图片，容易插成两张。
-- 绑定被 SDK 消费后会置为 `nil`，这是正常的“已处理”信号。
+- 推荐将相册文件落盘后传入 `.file(URL)`，ImageIO 可直接流式读取文件头与降采样，避免多张高清原图常驻内存。
+- 绑定被 SDK 消费后会异步置为 `nil`，不会在 SwiftUI 视图更新周期内触发状态修改告警。
 - 工具条上的图片按钮是否出现由 `toolbarItems` 决定，而不是由图片绑定是否存在决定。
 - 如果只传了图片绑定、没有传 `onInsertImageRequest`，点工具条图片按钮不会有动作；此时可以由宿主自己的按钮直接设置绑定。
 
-## 4. `RichEditorView` API
+## 4. `YQEditorView` API
 
 ### 4.1 初始化参数
 
 ```swift
 public init(
     attributedText: Binding<NSAttributedString>,
-    theme: EditorTheme = .notes,
-    imageToInsert: Binding<UIImage?>? = nil,
-    imageDataToInsert: Binding<Data?>? = nil,
+    controller: YQEditorController? = nil,
+    theme: YQEditorTheme = .notes,
+    localization: YQEditorLocalization = .system,
     onInsertImageRequest: (() -> Void)? = nil,
-    onImageTap: ((ImageAttachmentContent) -> Void)? = nil,
-    toolbarItems: [ToolbarItem] = ToolbarItem.allCases
+    onImageTap: ((YQImageContent) -> Void)? = nil,
+    toolbarItems: [YQEditorToolbarItem] = YQEditorToolbarItem.allCases
 )
 ```
 
 | 参数 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `attributedText` | `Binding<NSAttributedString>` | 必填 | 双向绑定。用户输入、格式命令、撤销、清单勾选、图片插入都会回写。外部改写绑定会替换编辑器文档。 |
-| `theme` | `EditorTheme` | `.notes` | 颜色、字体、缩进、缩略图上限等集中配置。 |
-| `imageToInsert` | `Binding<UIImage?>?` | `nil` | 插入 `UIImage` 的入口。SDK 会自行编码；适合图片来自内存或相机。消费后置 `nil`。 |
-| `imageDataToInsert` | `Binding<Data?>?` | `nil` | 插入原始压缩数据的入口，优先级高于 `imageToInsert`。推荐相册场景使用。消费后置 `nil`。 |
+| `controller` | `YQEditorController?` | `nil` | 可选控制器，用于执行命令、插入图片、控制键盘焦点、导出 RTFD 及订阅 `state` / `isFocused`。 |
+| `theme` | `YQEditorTheme` | `.notes` | 颜色、字体、缩进、缩略图上限等集中配置。 |
+| `localization` | `YQEditorLocalization` | `.system` | UI 与无障碍文案配置，默认按系统语言加载中/英文内置资源，支持任意覆盖。 |
 | `onInsertImageRequest` | `(() -> Void)?` | `nil` | 用户点工具条图片按钮时回调。SDK 不弹相册，由宿主弹。 |
-| `onImageTap` | `((ImageAttachmentContent) -> Void)?` | `nil` | 用户单击正文图片时回调压缩原图内容。宿主可调用 `decodedOriginalImage()` 在后台解码。为 `nil` 时保留系统默认文本菜单行为。 |
-| `toolbarItems` | `[ToolbarItem]` | `.allCases` | 工具条上显示哪些按钮，数组顺序即从左到右的显示顺序。 |
+| `onImageTap` | `((YQImageContent) -> Void)?` | `nil` | 用户单击正文图片时回调原图数据源句柄。宿主可调用 `decodedOriginalImage()` 在后台按需解码。为 `nil` 时保留系统默认文本菜单行为。 |
+| `toolbarItems` | `[YQEditorToolbarItem]` | `.allCases` | 工具条上显示哪些按钮，数组顺序即显示顺序（自动保序去重，传空数组时自动隐藏工具条）。 |
 
 ### 4.2 绑定回写行为
 
@@ -243,7 +237,7 @@ public init(
 ### 4.3 工具条条目
 
 ```swift
-public enum ToolbarItem: String, CaseIterable, Sendable {
+public enum YQEditorToolbarItem: String, CaseIterable, Sendable {
     case format
     case checklist
     case lists
@@ -263,7 +257,7 @@ public enum ToolbarItem: String, CaseIterable, Sendable {
 默认 13 个全显示，超出一屏时可以横向滑动。只挑一部分：
 
 ```swift
-RichEditorView(
+YQEditorView(
     attributedText: $text,
     toolbarItems: [.format, .bold, .italic, .checklist, .undo, .redo]
 )
@@ -278,14 +272,14 @@ RichEditorView(
 
 ## 5. UIKit 接入
 
-如果宿主是 UIKit，可以直接使用 `RichEditorTextView`，它是 `UITextView` 子类。
+如果宿主是 UIKit，可以直接使用 `YQEditorTextView`，它是 `UITextView` 子类。
 
 ```swift
 import UIKit
 import YQEditor
 
 final class EditorViewController: UIViewController {
-    private let editor = RichEditorTextView(theme: .notes)
+    private let editor = YQEditorTextView(theme: .notes)
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -340,14 +334,20 @@ final class EditorViewController: UIViewController {
 直接插入图片：
 
 ```swift
-// 相册原始数据：推荐。
+// 本地磁盘文件：推荐（零原图内存驻留，ImageIO 流式降采样）。
+editor.insertImage(fileURL: fileURL)
+
+// 统一数据源：支持 `.file(URL)` / `.data(Data)` / `.provider(YQImageDataProvider)`。
+editor.insertImage(source: .provider(customProvider))
+
+// 原始压缩数据：避免二次编码。
 editor.insertImage(originalData: data)
 
 // 内存中的 UIImage：SDK 会编码后保存。
 editor.insertImage(image)
 ```
 
-`RichEditorTextView` 的公开成员：
+`YQEditorTextView` 的公开成员：
 
 | 成员 | 说明 |
 | --- | --- |
@@ -355,12 +355,14 @@ editor.insertImage(image)
 | `theme` | 运行时换肤；会重刷已有文本、字号和清单圆点。 |
 | `document` | 读写当前文档，等价于 `get/set` + `setDocument`。 |
 | `setDocument(_:)` | 载入文档并规范化段落样式，同时清空撤销栈。 |
-| `perform(_:)` | 执行 `EditorCommand`，作用于当前选区。 |
-| `insertImage(_:)` | 在光标处插入 `UIImage`，图片独占一段。 |
+| `perform(_:)` | 执行 `YQEditorCommand`，作用于当前选区。 |
+| `insertImage(source:)` | 在光标处插入 `YQImageDataSource`（支持 `.file` / `.data` / `.provider`）。 |
+| `insertImage(fileURL:)` | 在光标处插入本地磁盘图片文件（推荐，按需流式读取）。 |
 | `insertImage(originalData:)` | 在光标处插入原始压缩数据，避免二次编码。 |
+| `insertImage(_:)` | 在光标处插入 `UIImage`，图片独占一段。 |
 | `onTextChange` | 文档变化回调。 |
 | `onInsertImageRequest` | 工具条图片按钮回调。 |
-| `onImageTap` | 正文图片单击回调，参数为 `ImageAttachmentContent`。 |
+| `onImageTap` | 正文图片单击回调，参数为 `YQImageContent`。 |
 | `toolbarItems` | 运行时调整工具条条目。 |
 
 注意：
@@ -374,7 +376,7 @@ editor.insertImage(image)
 ### 6.1 段落样式
 
 ```swift
-public struct ParagraphStyle: Hashable, Sendable {
+public struct YQParagraphStyle: Hashable, Sendable {
     public enum TextStyle: String, CaseIterable, Sendable {
         case title, heading, subheading, body, monospaced
     }
@@ -401,7 +403,7 @@ public struct ParagraphStyle: Hashable, Sendable {
 - 文本样式与列表类型正交：列表项里仍然可以是标题、正文或等宽样式。
 - 缩进范围是 `0...5`，超出会被夹紧。
 - `checklistState` 只在 `listKind == .checklist` 时有意义，其他列表类型会被置为 `nil`。
-- `ParagraphStyle.encoded` 是稳定字符串，形如 `heading|numbered|2|-`，用于写进自定义属性键。
+- `YQParagraphStyle.encoded` 是稳定字符串，形如 `heading|numbered|2|-`，用于写进自定义属性键。
 - `init(encoded:)` 是宽容解码：无法识别的字段逐项回退默认值，不抛错。
 
 ### 6.2 段落范围语义
@@ -416,13 +418,13 @@ public struct ParagraphStyle: Hashable, Sendable {
 读取样式时，以段落起点为准：
 
 ```swift
-let style = ParagraphEditing.style(in: text, at: 0)
+let style = YQParagraphEditing.style(in: text, at: 0)
 ```
 
 ### 6.3 行内强调
 
 ```swift
-public enum ParagraphEditing.Emphasis: String, CaseIterable, Sendable {
+public enum YQParagraphEditing.Emphasis: String, CaseIterable, Sendable {
     case bold, italic, underline, strikethrough, highlight
 }
 ```
@@ -431,7 +433,7 @@ public enum ParagraphEditing.Emphasis: String, CaseIterable, Sendable {
 - 下划线写 `.underlineStyle`。
 - 删除线写 `.strikethroughStyle`。
 - 高亮写 `.backgroundColor`，颜色统一取主题的 `highlightColor`。
-- 强调命令需要非空选区。光标处点击粗体不会修改文档，也不会为后续输入预设 typing attributes；工具条高亮只是根据光标前一个字符的既有属性显示。
+- 无选区（仅光标）时点击强调或颜色会直接更新 `typingAttributes`（支持“先点格式再打字”），并实时高亮工具条与格式面板按钮，不会产生空撤销记录。
 
 ### 6.4 列表行为
 
@@ -440,13 +442,15 @@ public enum ParagraphEditing.Emphasis: String, CaseIterable, Sendable {
 | 对普通段落设置列表 | 转为对应列表。 |
 | 对同类型列表再次设置 | 取消列表，回到 `.none`。 |
 | 从一种列表切换到另一种 | 直接替换列表类型。 |
-| 在非空列表项按回车 | 延续当前列表；核对清单新项为未勾选。 |
-| 在空列表项按回车 | 退出列表，回到普通段落。 |
-| 编号列表 | 范围内共享同一个 `NSTextList`，保证编号连续。 |
+| 在非空列表项按回车 | 延续当前列表并复用 `NSTextList`（编号连续递增）；核对清单新项为未勾选且无残留删除线。 |
+| 在空列表项按回车 | 有缩进时先减少一级缩进；0 级缩进时原地退出列表并移除标记，不额外插入空行。 |
+| 在标题/小标题/副标题行尾按回车 | 非列表项的新段落自动回落为 `.body` 正文；段落中间拆分保留原样式。 |
+| 编号列表 | 范围内与回车延续共享同一个 `NSTextList`，保证编号连续。 |
 
 核对清单额外行为：
 
-- 行首圆点是 SDK 自绘的 `ChecklistAttachment`，点击圆点切换勾选状态。
+- 行首圆点是 SDK 自绘的 `ChecklistAttachment`，仅点击圆点热区内才会切换勾选状态，点击行尾空白不会误触发。
+- 在清单正文首字符按退格会优雅退出清单并保留正文文字（支持撤销恢复）；光标无法落入圆点前缀内部。
 - 勾选后加删除线并把主题文字色改为次要色；取消勾选只移除 SDK 自己加的装饰，不会误删用户手写的删除线。
 - 用户自选的文字颜色不会被勾选/取消勾选覆盖。
 - 圆点和勾选装饰属于“派生显示态”，不会写进 RTFD；载入时根据段落样式重建。
@@ -454,10 +458,10 @@ public enum ParagraphEditing.Emphasis: String, CaseIterable, Sendable {
 ### 6.5 编辑命令
 
 ```swift
-public enum EditorCommand: Equatable, Sendable {
-    case setTextStyle(ParagraphStyle.TextStyle)
-    case setList(ParagraphStyle.ListKind)
-    case toggleEmphasis(ParagraphEditing.Emphasis)
+public enum YQEditorCommand: Equatable, Sendable {
+    case setTextStyle(YQParagraphStyle.TextStyle)
+    case setList(YQParagraphStyle.ListKind)
+    case toggleEmphasis(YQParagraphEditing.Emphasis)
     case setTextColor(UIColor?)   // nil 表示回到主题默认文字色
     case indent(Int)
     case insertImage
@@ -493,7 +497,7 @@ editor.perform(.redo)
 
 ### 6.6 撤销与重做
 
-- `RichEditorTextView` 使用系统 `UndoManager`，支持摇一摇撤销。
+- `YQEditorTextView` 使用系统 `UndoManager`，支持摇一摇撤销。
 - 每个格式命令、图片插入、清单勾选都会注册一条局部撤销记录，只保存受影响段落，不复制整篇文档。
 - 撤销会恢复命令执行时的选区位置。
 - `setDocument` 会清空撤销栈。
@@ -507,7 +511,7 @@ editor.perform(.redo)
 | --- | --- | --- |
 | `imageDataToInsert` 绑定 | SwiftUI + 相册原始数据 | 否，保留原始压缩字节 |
 | `imageToInsert` 绑定 | SwiftUI + 内存 `UIImage` | 是，SDK 会编码 |
-| `RichEditorTextView.insertImage(...)` | UIKit 直接调用 | 数据入口不编码，`UIImage` 入口会编码 |
+| `YQEditorTextView.insertImage(...)` | UIKit 直接调用 | 数据入口不编码，`UIImage` 入口会编码 |
 
 行为细节：
 
@@ -548,16 +552,16 @@ editor.onImageTap = { content in
 
 - 回调只在用户单击图片附件时触发。
 - 回调不会移动光标，也不会修改文档。
-- 回调参数 `ImageAttachmentContent` 持有压缩原图和元数据；`decodedOriginalImage()` 不在排版、滚动或缩略图路径中调用。
+- 回调参数 `YQImageContent` 持有压缩原图和元数据；`decodedOriginalImage()` 不在排版、滚动或缩略图路径中调用。
 - `onImageTap` 为 `nil` 时，图片保留系统默认文本菜单行为。
 - SDK 不提供图片查看器，缩放、双击、保存等交互由宿主实现。
 
 ### 7.4 载入后的图片宽度
 
-`RichTextDocument.attributedString(from:)` 支持传入缩略图上限：
+`YQEditorDocument.attributedString(from:)` 支持传入缩略图上限：
 
 ```swift
-let restored = try RichTextDocument.attributedString(
+let restored = try YQEditorDocument.attributedString(
     from: data,
     thumbnailMaxPixelDimension: 1024
 )
@@ -567,10 +571,10 @@ let restored = try RichTextDocument.attributedString(
 
 ## 8. 主题与 Dynamic Type
 
-### 8.1 `EditorTheme`
+### 8.1 `YQEditorTheme`
 
 ```swift
-public struct EditorTheme: Sendable, Equatable {
+public struct YQEditorTheme: Sendable, Equatable {
     public var backgroundColor: UIColor
     public var textColor: UIColor
     public var secondaryTextColor: UIColor
@@ -580,11 +584,10 @@ public struct EditorTheme: Sendable, Equatable {
     public var listIndentPerLevel: CGFloat
     public var listMarkerGap: CGFloat
     public var maxImageThumbnailPixelDimension: CGFloat
-    public var maxImagePixelDimension: CGFloat
 }
 ```
 
-默认值（`EditorTheme.notes`）：
+默认值（`YQEditorTheme.notes`）：
 
 | 字段 | 默认值 | 用途 |
 | --- | --- | --- |
@@ -597,12 +600,11 @@ public struct EditorTheme: Sendable, Equatable {
 | `listIndentPerLevel` | `22` | 每级缩进宽度 |
 | `listMarkerGap` | `24` | 清单文字与圆点的距离 |
 | `maxImageThumbnailPixelDimension` | `1024` | 编辑器缩略图长边上限 |
-| `maxImagePixelDimension` | `2048` | 兼容字段，当前不参与原图压缩 |
 
 自定义示例：
 
 ```swift
-let theme = EditorTheme(
+let theme = YQEditorTheme(
     backgroundColor: .systemBackground,
     textColor: .label,
     secondaryTextColor: .secondaryLabel,
@@ -620,7 +622,7 @@ let theme = EditorTheme(
 SwiftUI：
 
 ```swift
-RichEditorView(attributedText: $text, theme: isDark ? darkTheme : .notes)
+YQEditorView(attributedText: $text, theme: isDark ? darkTheme : .notes)
 ```
 
 UIKit：
@@ -651,7 +653,7 @@ editor.theme = darkTheme
 ```swift
 do {
     // 保存：返回可直接落盘的 Data。
-    let data = try RichTextDocument.data(from: editor.document)
+    let data = try YQEditorDocument.data(from: editor.document)
     try data.write(to: fileURL, options: .atomic)
 } catch {
     // 序列化失败：通常是文档里存在无法写入 RTFD 的属性或附件。
@@ -662,7 +664,7 @@ do {
 ```swift
 do {
     let data = try Data(contentsOf: fileURL)
-    let text = try RichTextDocument.attributedString(from: data)
+    let text = try YQEditorDocument.attributedString(from: data)
     editor.setDocument(text)
 } catch {
     // 文件损坏、格式不匹配、样式表与段落数不一致都会抛错。
@@ -678,7 +680,7 @@ do {
 | --- | --- |
 | `version` | 当前为 `1` |
 | `rtfd` | RTFD 字节 |
-| `paragraphStyles` | 按段落顺序排列的 `ParagraphStyle.encoded` 字符串数组 |
+| `paragraphStyles` | 按段落顺序排列的 `YQParagraphStyle.encoded` 字符串数组 |
 
 为什么需要旁路样式表：
 
@@ -686,7 +688,7 @@ do {
 - 自定义段落样式键不是系统 RTFD 的一部分，必须单独保存。
 - 载入时 SDK 会把段落样式表按序号写回，所以样式和图片都能往返。
 
-容器字段名与 `version` 数值属于实现细节，后续版本可能调整。宿主应始终通过 `RichTextDocument` 读写，不要把容器当成稳定文件格式直接解析。
+容器字段名与 `version` 数值属于实现细节，后续版本可能调整。宿主应始终通过 `YQEditorDocument` 读写，不要把容器当成稳定文件格式直接解析。
 
 ### 9.3 错误与边界
 
@@ -697,24 +699,24 @@ do {
   - 非空样式表数量与段落数量不一致（说明文件损坏或被篡改）。
 - 样式表采用“宽容解码”：单个字段无法识别时回退默认值，但数量不一致会直接拒绝，避免样式静默错位到邻段。
 - 清单圆点和勾选删除线是派生显示态，导出时会被剥离；载入后由 `setDocument`/`normalize` 重建。
-- 因此，`RichTextDocument.attributedString(from:)` 的结果应交给编辑器或 `TextEditingSession.setDocument`，不要直接拿去渲染后期待看到清单圆点。
+- 因此，`YQEditorDocument.attributedString(from:)` 的结果应交给编辑器或 `YQEditorSession.setDocument`，不要直接拿去渲染后期待看到清单圆点。
 
 ### 9.4 体积与迁移
 
 - 图片原始压缩数据会随文档保存，文档体积近似“文字 + 原图字节”。
 - SDK 不做压缩、加密、分片或迁移。
-- 如果宿主有自己的存储格式，可以只序列化 `NSAttributedString` 的行内属性 + `RichTextAttribute.paragraphStyle`，但需要自行处理图片附件和清单标记的重建。
+- 如果宿主有自己的存储格式，可以只序列化 `NSAttributedString` 的行内属性 + `YQTextAttribute.paragraphStyle`，但需要自行处理图片附件和清单标记的重建。
 
 ## 10. 底层内核
 
 如果宿主不需要现成的 `UITextView`，可以只用纯逻辑层。
 
-### 10.1 `TextEditingSession`
+### 10.1 `YQEditorSession`
 
-`TextEditingSession` 是 `@MainActor` 的编辑内核，持有文档并执行全部格式命令，不依赖视图。
+`YQEditorSession` 是 `@MainActor` 的编辑内核，持有文档并执行全部格式命令，不依赖视图。
 
 ```swift
-let session = TextEditingSession(text: NSAttributedString(string: "正文"))
+let session = YQEditorSession(text: NSAttributedString(string: "正文"))
 
 session.setTextStyle(.heading, in: NSRange(location: 0, length: 2))
 session.setList(.checklist, in: NSRange(location: 0, length: 2))
@@ -755,11 +757,11 @@ let imageCaret = session.insertImage(
 | `insertImage(originalData:at:maxWidth:)` | 插入原始压缩数据，返回新光标位置。 |
 | `replace(_:with:)` | 撤销/重做用的内容替换，不再 normalize。 |
 
-`TextEditingSession` 自己不注册 `UndoManager`；它只记录最近一次局部改动（内部状态），由视图层组装撤销记录。纯内核使用者需要自己实现撤销。
+`YQEditorSession` 自己不注册 `UndoManager`；它只记录最近一次局部改动（内部状态），由视图层组装撤销记录。纯内核使用者需要自己实现撤销。
 
-### 10.2 `ParagraphEditing` 纯函数
+### 10.2 `YQParagraphEditing` 纯函数
 
-`ParagraphEditing` 全部是对 `NSAttributedString` 的纯操作，适合在后台准备文档、做导入导出或写测试。
+`YQParagraphEditing` 全部是对 `NSAttributedString` 的纯操作，适合在后台准备文档、做导入导出或写测试。
 
 | 方法 | 说明 |
 | --- | --- |
@@ -781,9 +783,9 @@ let imageCaret = session.insertImage(
 ```swift
 func makeDocument() -> NSAttributedString {
     let result = NSMutableAttributedString()
-    let theme = EditorTheme.notes
+    let theme = YQEditorTheme.notes
 
-    let lines: [(String, ParagraphStyle.TextStyle)] = [
+    let lines: [(String, YQParagraphStyle.TextStyle)] = [
         ("标题", .title),
         ("正文第一段", .body),
         ("清单项", .body)
@@ -793,7 +795,7 @@ func makeDocument() -> NSAttributedString {
         // 行末保留换行，确保每一行都是独立段落。
         let line = NSMutableAttributedString(string: string + "\n")
         let range = NSRange(location: 0, length: line.length)
-        let style = ParagraphStyle(textStyle: textStyle)
+        let style = YQParagraphStyle(textStyle: textStyle)
 
         // 先写字体和默认色。
         line.addAttributes(
@@ -805,7 +807,7 @@ func makeDocument() -> NSAttributedString {
         )
 
         // 再写段落样式（自定义键 + 系统 NSParagraphStyle）。
-        ParagraphEditing.applyParagraphStyle(style, to: line, range: range, theme: theme)
+        YQParagraphEditing.applyParagraphStyle(style, to: line, range: range, theme: theme)
         result.append(line)
     }
 
@@ -813,7 +815,7 @@ func makeDocument() -> NSAttributedString {
 }
 ```
 
-如果只写 `.paragraphStyle` 而不写 `RichTextAttribute.paragraphStyle`，SDK 读取时会回退成 `.body`，因为段落语义来自 SDK 自己的编码键。
+如果只写 `.paragraphStyle` 而不写 `YQTextAttribute.paragraphStyle`，SDK 读取时会回退成 `.body`，因为段落语义来自 SDK 自己的编码键。
 
 ### 10.4 图片与附件工具
 
@@ -837,10 +839,10 @@ public enum ImageDownsampler {
 
 ## 11. 线程与生命周期
 
-- `RichEditorTextView`、`TextEditingSession` 都标注了 `@MainActor`，必须在主线程使用。
+- `YQEditorTextView`、`YQEditorSession` 都标注了 `@MainActor`，必须在主线程使用。
 - 内容变化回调、图片回调都在主线程触发。
-- `RichTextDocument` 与 `ParagraphEditing` 没有强制 actor 隔离，但涉及 UIKit 类型（`UIFont`、`UIColor`、`NSTextAttachment`）时仍建议在主线程操作。
-- 持有 `RichEditorView` 的 SwiftUI 状态不要频繁重建身份；让 `attributedText` 保持稳定绑定即可。
+- `YQEditorDocument` 与 `YQParagraphEditing` 没有强制 actor 隔离，但涉及 UIKit 类型（`UIFont`、`UIColor`、`NSTextAttachment`）时仍建议在主线程操作。
+- 持有 `YQEditorView` 的 SwiftUI 状态不要频繁重建身份；让 `attributedText` 保持稳定绑定即可。
 - UIKit 中把编辑器加入视图层级后再依赖 `undoManager`；没有窗口的视图可能没有可用的撤销管理器。
 
 ## 12. 常见问题
@@ -863,15 +865,15 @@ public enum ImageDownsampler {
 
 ### 12.5 自己拼的富文本读出来都是正文
 
-段落样式必须写 `RichTextAttribute.paragraphStyle`（值为 `ParagraphStyle.encoded`），只写系统的 `.paragraphStyle` 不够。使用 `ParagraphEditing.applyParagraphStyle` 可以一次写全。
+段落样式必须写 `YQTextAttribute.paragraphStyle`（值为 `YQParagraphStyle.encoded`），只写系统的 `.paragraphStyle` 不够。使用 `YQParagraphEditing.applyParagraphStyle` 可以一次写全。
 
 ### 12.6 清单圆点重复或消失
 
-不要把清单圆点当作正文内容保存。使用 `RichTextDocument` 导出会剥离圆点，载入后由 `setDocument` 重建。如果宿主自己序列化，需要保证圆点不被写进 RTFD，并在载入后调用 `normalize()`。
+不要把清单圆点当作正文内容保存。使用 `YQEditorDocument` 导出会剥离圆点，载入后由 `setDocument` 重建。如果宿主自己序列化，需要保证圆点不被写进 RTFD，并在载入后调用 `normalize()`。
 
 ### 12.7 编号列表每次从 1 开始
 
-连续编号的段落必须共享同一个 `NSTextList`。使用 `TextEditingSession.setList(.numbered, in:)` 设置整段范围，SDK 会复用同一个列表对象。
+连续编号的段落必须共享同一个 `NSTextList`。使用 `YQEditorSession.setList(.numbered, in:)` 设置整段范围，SDK 会复用同一个列表对象。
 
 ### 12.8 格式面板里改字号、对齐无效
 
@@ -889,7 +891,7 @@ public enum ImageDownsampler {
 - 缺少 RTFD 数据。
 - 段落样式表数量与段落数不一致。
 
-不要手工改容器里的样式数组；重新用 `RichTextDocument.data(from:)` 导出。
+不要手工改容器里的样式数组；重新用 `YQEditorDocument.data(from:)` 导出。
 
 ### 12.11 点“格式”后 App 崩溃
 
@@ -897,7 +899,7 @@ public enum ImageDownsampler {
 
 ### 12.12 编辑区不能滚动
 
-不要把 `RichEditorTextView` 放进会拦截手势的父视图，也不要在它上面再叠加覆盖全屏的 `UITapGestureRecognizer`。SDK 内部的清单点击手势已经限定了只接收圆点区域。
+不要把 `YQEditorTextView` 放进会拦截手势的父视图，也不要在它上面再叠加覆盖全屏的 `UITapGestureRecognizer`。SDK 内部的清单点击手势已经限定了只接收圆点区域。
 
 ## 13. 已知限制
 
@@ -910,7 +912,7 @@ public enum ImageDownsampler {
 - 字号与对齐由段落样式决定，面板里改字号/对齐不生效。
 - 不提供文档存储、搜索、多设备同步。
 - 没有公开 API 读取当前工具条状态，也没有公开 API 主动弹出格式面板；格式面板目前只能从工具条的“格式”按钮打开。
-- `EditorState` 是公开类型，但当前没有对外暴露读取入口，宿主不需要依赖它。
+- `YQEditorState` 是公开类型，但当前没有对外暴露读取入口，宿主不需要依赖它。
 
 ## 14. API 速查
 
@@ -918,26 +920,26 @@ public enum ImageDownsampler {
 
 | 类型 | 用途 |
 | --- | --- |
-| `RichEditorView` | SwiftUI 入口。 |
-| `RichEditorTextView` | UIKit 入口，`UITextView` 子类。 |
-| `EditorCommand` | 编辑命令。 |
-| `ToolbarItem` | 工具条条目。 |
-| `EditorTheme` | 主题配置。 |
-| `ParagraphStyle` | 段落样式模型。 |
-| `ParagraphEditing` | 段落纯函数与强调枚举。 |
-| `RichTextAttribute` | 自定义属性键。 |
-| `RichTextDocument` | RTFD 往返序列化。 |
-| `TextEditingSession` | 无视图编辑内核。 |
+| `YQEditorView` | SwiftUI 入口。 |
+| `YQEditorTextView` | UIKit 入口，`UITextView` 子类。 |
+| `YQEditorCommand` | 编辑命令。 |
+| `YQEditorToolbarItem` | 工具条条目。 |
+| `YQEditorTheme` | 主题配置。 |
+| `YQParagraphStyle` | 段落样式模型。 |
+| `YQParagraphEditing` | 段落纯函数与强调枚举。 |
+| `YQTextAttribute` | 自定义属性键。 |
+| `YQEditorDocument` | RTFD 往返序列化。 |
+| `YQEditorSession` | 无视图编辑内核。 |
 | `ImageDownsampler` | 图片降采样工具。 |
 | `ImageAttachment` | 图片附件。 |
 | `ChecklistAttachment` | 清单圆点附件。 |
-| `EditorState` | 内部状态快照，当前不对外读取。 |
+| `YQEditorState` | 内部状态快照，当前不对外读取。 |
 
 ### 14.2 最小 UIKit 代码
 
 ```swift
-let editor = RichEditorTextView(theme: .notes)
-editor.setDocument(try RichTextDocument.attributedString(from: data))
+let editor = YQEditorTextView(theme: .notes)
+editor.setDocument(try YQEditorDocument.attributedString(from: data))
 editor.onTextChange = { text in
     // 回写宿主模型或保存草稿。
 }
@@ -948,14 +950,14 @@ editor.onTextChange = { text in
 ```swift
 @State private var text = NSAttributedString(string: "正文")
 
-RichEditorView(attributedText: $text)
+YQEditorView(attributedText: $text)
 ```
 
 ### 14.4 持久化
 
 ```swift
-let data = try RichTextDocument.data(from: text)
-let text = try RichTextDocument.attributedString(from: data)
+let data = try YQEditorDocument.data(from: text)
+let text = try YQEditorDocument.attributedString(from: data)
 ```
 
 ## 15. 构建与测试

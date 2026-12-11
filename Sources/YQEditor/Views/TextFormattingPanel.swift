@@ -1,21 +1,29 @@
 import UIKit
 
 /// 系统格式面板：外观、分组、样式条全部交给 `UITextFormattingViewController`（iOS 18+）。
-/// 本类型只做三件事 —— 组装配置、把系统变更翻译成 `EditorCommand`、把编辑器状态推回面板。
+/// 本类型只做三件事 —— 组装配置、把系统变更翻译成 `YQEditorCommand`、把编辑器状态推回面板。
 @MainActor
 final class TextFormattingPanel: NSObject, UITextFormattingViewController.Delegate {
-    var onCommand: ((EditorCommand) -> Void)?
+    var onCommand: ((YQEditorCommand) -> Void)?
     /// 面板自行收起（关闭按钮 / 下滑）时回调，宿主据此恢复键盘。
     var onFinish: (() -> Void)?
 
     let viewController: UITextFormattingViewController
 
     /// 光标处的强调状态，供 `bold(Bool)` 这类「目标态」变更判断是否需要真正翻转。
-    private var emphases: Set<ParagraphEditing.Emphasis> = []
+    private var emphases: Set<YQParagraphEditing.Emphasis> = []
 
-    init(theme: EditorTheme, contentSizeCategory: UIContentSizeCategory) {
+    init(
+        theme: YQEditorTheme,
+        contentSizeCategory: UIContentSizeCategory,
+        localization: YQEditorLocalization = .system
+    ) {
         viewController = UITextFormattingViewController(
-            configuration: Self.makeConfiguration(theme: theme, contentSizeCategory: contentSizeCategory)
+            configuration: Self.makeConfiguration(
+                theme: theme,
+                contentSizeCategory: contentSizeCategory,
+                localization: localization
+            )
         )
         super.init()
         viewController.delegate = self
@@ -24,7 +32,12 @@ final class TextFormattingPanel: NSObject, UITextFormattingViewController.Delega
     }
 
     /// 贴底呈现：圆角卡片 + 无 grabber + 背景正文不压黑。
+    /// 附带生命周期守卫，防止快速连点或在过渡动画期间重复 `present` 触发崩溃。
     func present(from presenter: UIViewController, height: CGFloat = 300) {
+        guard viewController.presentingViewController == nil,
+              !viewController.isBeingPresented,
+              presenter.presentedViewController == nil,
+              !presenter.isBeingDismissed else { return }
         viewController.modalPresentationStyle = .pageSheet
         if let sheet = viewController.sheetPresentationController {
             let detent = UISheetPresentationController.Detent.custom(identifier: .init("formatPanel")) { _ in height }
@@ -36,12 +49,16 @@ final class TextFormattingPanel: NSObject, UITextFormattingViewController.Delega
         presenter.present(viewController, animated: true)
     }
 
+    func updateTintColor(_ color: UIColor) {
+        viewController.view.tintColor = color
+    }
+
     func dismiss(animated: Bool = true, completion: (() -> Void)? = nil) {
         viewController.dismiss(animated: animated, completion: completion)
     }
 
     /// 推当前状态进面板；面板未呈现时不要调用。
-    func update(descriptor: UITextFormattingViewController.FormattingDescriptor, emphases: Set<ParagraphEditing.Emphasis>) {
+    func update(descriptor: UITextFormattingViewController.FormattingDescriptor, emphases: Set<YQParagraphEditing.Emphasis>) {
         self.emphases = emphases
         viewController.formattingDescriptor = descriptor
     }
@@ -49,8 +66,9 @@ final class TextFormattingPanel: NSObject, UITextFormattingViewController.Delega
     // MARK: - 配置
 
     private static func makeConfiguration(
-        theme: EditorTheme,
-        contentSizeCategory: UIContentSizeCategory
+        theme: YQEditorTheme,
+        contentSizeCategory: UIContentSizeCategory,
+        localization: YQEditorLocalization
     ) -> UITextFormattingViewController.Configuration {
         typealias Component = UITextFormattingViewController.Component
         let configuration = UITextFormattingViewController.Configuration(groups: [
@@ -65,10 +83,10 @@ final class TextFormattingPanel: NSObject, UITextFormattingViewController.Delega
             ]),
             .init(components: [Component(componentKey: .highlight, preferredSize: .regular)])
         ])
-        configuration.formattingStyles = ParagraphStyle.TextStyle.allCases.map { style in
+        configuration.formattingStyles = YQParagraphStyle.TextStyle.allCases.map { style in
             UITextFormattingViewController.FormattingStyle(
                 styleKey: style.rawValue,
-                title: LocalizedStringResource(stringLiteral: EditorStrings.name(for: style)),
+                title: LocalizedStringResource(stringLiteral: localization.name(for: style)),
                 attributes: [
                     // 只能是原始字体：系统面板会对它二次缩放，传 scaledFont 会崩。
                     .font: theme.unscaledFont(for: style),
@@ -94,7 +112,7 @@ final class TextFormattingPanel: NSObject, UITextFormattingViewController.Delega
     }
 
     /// 内部可见：`ChangeValue` 在测试里可构造，翻译逻辑必须能被直接断言。
-    func command(for changeValue: UITextFormattingViewController.ChangeValue) -> EditorCommand? {
+    func command(for changeValue: UITextFormattingViewController.ChangeValue) -> YQEditorCommand? {
         switch changeValue {
         case .formattingStyle(let key):
             Self.command(forStyleKey: key)
@@ -129,11 +147,11 @@ final class TextFormattingPanel: NSObject, UITextFormattingViewController.Delega
 // MARK: - 纯映射（不依赖 UIKit 运行时状态，便于单测）
 
 extension TextFormattingPanel {
-    static func command(forStyleKey key: String) -> EditorCommand? {
-        ParagraphStyle.TextStyle(rawValue: key).map(EditorCommand.setTextStyle)
+    static func command(forStyleKey key: String) -> YQEditorCommand? {
+        YQParagraphStyle.TextStyle(rawValue: key).map(YQEditorCommand.setTextStyle)
     }
 
-    static func listKind(for list: UITextFormattingViewController.TextList?) -> ParagraphStyle.ListKind {
+    static func listKind(for list: UITextFormattingViewController.TextList?) -> YQParagraphStyle.ListKind {
         switch list {
         case .disc?: .bulleted
         case .hyphen?: .dashed
@@ -143,17 +161,17 @@ extension TextFormattingPanel {
     }
 
     static func emphasisCommand(
-        _ emphasis: ParagraphEditing.Emphasis,
+        _ emphasis: YQParagraphEditing.Emphasis,
         enabled: Bool,
         current: Bool
-    ) -> EditorCommand? {
+    ) -> YQEditorCommand? {
         enabled == current ? nil : .toggleEmphasis(emphasis)
     }
 
     static func highlightCommand(
         active: Bool,
         target: UITextFormattingViewController.Highlight?
-    ) -> EditorCommand? {
+    ) -> YQEditorCommand? {
         (target != nil) == active ? nil : .toggleEmphasis(.highlight)
     }
 }

@@ -1,7 +1,7 @@
 import UIKit
 
 /// 工具条可摆的按钮。宿主可以只挑一部分，默认全摆。
-public enum ToolbarItem: String, CaseIterable, Sendable {
+public enum YQEditorToolbarItem: String, CaseIterable, Sendable {
     case format
     case checklist
     case lists

@@ -9,7 +9,7 @@ final class TextFormattingPanelTests: XCTestCase {
     }
 
     func testFormattingStyleKeysMapToTextStyles() {
-        for style in ParagraphStyle.TextStyle.allCases {
+        for style in YQParagraphStyle.TextStyle.allCases {
             XCTAssertEqual(
                 TextFormattingPanel.command(forStyleKey: style.rawValue),
                 .setTextStyle(style),
@@ -67,7 +67,7 @@ final class TextFormattingPanelTests: XCTestCase {
 
     func testPanelForwardsCommandsToHost() {
         let panel = makePanel()
-        var received: [EditorCommand] = []
+        var received: [YQEditorCommand] = []
         panel.onCommand = { received.append($0) }
 
         panel.textFormattingViewController(panel.viewController, didChangeValue: .formattingStyle("title"))

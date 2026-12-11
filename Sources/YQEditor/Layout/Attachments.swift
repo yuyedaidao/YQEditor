@@ -1,37 +1,140 @@
-@preconcurrency import UIKit
+import ImageIO
+import UIKit
+import UniformTypeIdentifiers
 
-/// 图片元数据读取：只解析文件头，避免为了取尺寸而生成完整位图。
+/// 图片元数据读取：只解析文件头，避免为了取尺寸和格式而生成完整位图。
 enum ImageMetadata {
-    struct Geometry {
+    struct Geometry: Sendable, Equatable {
+        /// 经 EXIF 方向校正后的视觉像素尺寸。
         let pixelSize: CGSize
+        /// 图片的 UTI 类型标识（如 `public.heic`、`public.jpeg`、`public.png`）。
+        let contentType: String
     }
 
     static func geometry(of data: Data) -> Geometry? {
-        guard !data.isEmpty else { return nil }
-        if let source = CGImageSourceCreateWithData(data as CFData, nil),
-           let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-           let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue,
-           let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue,
-           width > 0, height > 0 {
-            return Geometry(pixelSize: CGSize(width: width, height: height))
+        geometry(of: .data(data))
+    }
+
+    static func geometry(of source: YQImageDataSource) -> Geometry? {
+        if let imageSource = createCGImageSource(for: source),
+           let properties = CGImageSourceCopyPropertiesAtIndex(imageSource, 0, nil) as? [CFString: Any],
+           let rawWidth = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue,
+           let rawHeight = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue,
+           rawWidth > 0, rawHeight > 0 {
+            let orientedSize = applyOrientation(
+                CGSize(width: rawWidth, height: rawHeight),
+                properties: properties
+            )
+            let contentType = (CGImageSourceGetType(imageSource) as String?)
+                ?? fallbackFileType(for: source)
+            return Geometry(pixelSize: orientedSize, contentType: contentType)
         }
-        // 少数损坏或特殊容器格式无法只读元数据时，回落到一次完整解码。
-        guard let image = UIImage(data: data) else { return nil }
+
+        // 少数损坏或特殊容器无法只读元数据时，回落到一次完整解码（UIImage.size 已含方向校正）。
+        let fallbackImage: UIImage?
+        if let fileURL = source.fileURL {
+            fallbackImage = UIImage(contentsOfFile: fileURL.path)
+        } else if let data = try? source.loadOriginalData(), !data.isEmpty {
+            fallbackImage = UIImage(data: data)
+        } else {
+            fallbackImage = nil
+        }
+
+        guard let fallbackImage else {
+            EditorLogger.image.warning("无法解析图片元数据，已放弃读取")
+            return nil
+        }
         return Geometry(
-            pixelSize: CGSize(width: image.size.width * image.scale, height: image.size.height * image.scale)
+            pixelSize: CGSize(
+                width: max(fallbackImage.size.width * fallbackImage.scale, 1),
+                height: max(fallbackImage.size.height * fallbackImage.scale, 1)
+            ),
+            contentType: fallbackFileType(for: source)
         )
+    }
+
+    /// 优先用 `CGImageSourceCreateWithURL` 从磁盘流式读取文件头，避免把整个原图读进内存。
+    static func createCGImageSource(for source: YQImageDataSource) -> CGImageSource? {
+        if let fileURL = source.fileURL {
+            return CGImageSourceCreateWithURL(fileURL as CFURL, nil)
+        }
+        guard let data = try? source.loadOriginalData(), !data.isEmpty else { return nil }
+        return CGImageSourceCreateWithData(data as CFData, nil)
+    }
+
+    /// 按 EXIF Orientation 校正像素尺寸：方向 5~8（90°/270° 旋转类）需交换宽高。
+    static func applyOrientation(_ rawSize: CGSize, properties: [CFString: Any]) -> CGSize {
+        let orientationValue: UInt32? = {
+            if let value = properties[kCGImagePropertyOrientation] as? NSNumber {
+                return value.uint32Value
+            }
+            if let tiff = properties[kCGImagePropertyTIFFDictionary] as? [CFString: Any],
+               let value = tiff[kCGImagePropertyTIFFOrientation] as? NSNumber {
+                return value.uint32Value
+            }
+            return nil
+        }()
+        guard let orientationValue,
+              let orientation = CGImagePropertyOrientation(rawValue: orientationValue) else {
+            return rawSize
+        }
+        switch orientation {
+        case .leftMirrored, .right, .rightMirrored, .left:
+            return CGSize(width: rawSize.height, height: rawSize.width)
+        case .up, .upMirrored, .down, .downMirrored:
+            return rawSize
+        }
+    }
+
+    /// 兜底 UTI 识别：优先读文件扩展名，再检查文件头魔数（覆盖 JPEG / PNG / WebP / GIF / HEIC）。
+    static func fallbackFileType(for source: YQImageDataSource) -> String {
+        if let fileURL = source.fileURL,
+           let ext = fileURL.pathExtension.isEmpty ? nil : fileURL.pathExtension,
+           let utType = UTType(filenameExtension: ext),
+           utType.conforms(to: .image) {
+            return utType.identifier
+        }
+        if let data = try? source.loadOriginalData() {
+            return fallbackFileType(for: data)
+        }
+        return UTType.png.identifier
+    }
+
+    static func fallbackFileType(for data: Data) -> String {
+        let bytes = [UInt8](data.prefix(12))
+        if bytes.count >= 3, bytes[0] == 0xFF, bytes[1] == 0xD8, bytes[2] == 0xFF {
+            return UTType.jpeg.identifier
+        }
+        if bytes.count >= 8,
+           bytes[0] == 0x89, bytes[1] == 0x50, bytes[2] == 0x4E, bytes[3] == 0x47 {
+            return UTType.png.identifier
+        }
+        if bytes.count >= 6,
+           bytes[0] == 0x47, bytes[1] == 0x49, bytes[2] == 0x46, bytes[3] == 0x38 {
+            return UTType.gif.identifier
+        }
+        if bytes.count >= 12,
+           bytes[0] == 0x52, bytes[1] == 0x49, bytes[2] == 0x46, bytes[3] == 0x46,
+           bytes[8] == 0x57, bytes[9] == 0x45, bytes[10] == 0x42, bytes[11] == 0x50 {
+            return UTType.webP.identifier
+        }
+        if bytes.count >= 12,
+           bytes[4] == 0x66, bytes[5] == 0x74, bytes[6] == 0x79, bytes[7] == 0x70 {
+            let brand = String(bytes: bytes[8..<12], encoding: .ascii)
+            if brand == "heic" || brand == "heix" || brand == "hevc" || brand == "hevx" {
+                return UTType.heic.identifier
+            }
+            if brand == "mif1" || brand == "msf1" || brand == "heif" {
+                return UTType.heif.identifier
+            }
+        }
+        return UTType.png.identifier
     }
 }
 
-/// 图片降采样：只负责把位图缩到目标像素尺寸，必要时才走 Core Graphics。
-public enum ImageDownsampler {
-    /// 纯内核调用时的默认像素倍率。
-    ///
-    /// 编辑器视图在布局时使用自己的 `traitCollection.displayScale` 重新计算；
-    /// 这里只用于没有视图上下文的插入与测试。
-    static let fallbackScale: CGFloat = 2
-
-    public static func downsampledImage(_ image: UIImage, maxPixelDimension: CGFloat) -> UIImage {
+/// 图片降采样（内部实现）：只负责把位图缩到目标像素尺寸，必要时才走 Core Graphics。
+enum ImageDownsampler {
+    static func downsampledImage(_ image: UIImage, maxPixelDimension: CGFloat) -> UIImage {
         let pixelSize = CGSize(width: image.size.width * image.scale, height: image.size.height * image.scale)
         let longest = max(pixelSize.width, pixelSize.height)
         guard longest > maxPixelDimension, longest > 0 else { return image }
@@ -44,41 +147,58 @@ public enum ImageDownsampler {
         return renderer.image { _ in image.draw(in: CGRect(origin: .zero, size: target)) }
     }
 
-    /// 从压缩数据直接生成目标尺寸缩略图。
+    /// 从压缩数据源直接生成目标尺寸缩略图。
     ///
-    /// 使用 `CGImageSource` 的 thumbnail API 时，ImageIO 可以在解码阶段就按目标尺寸采样，
-    /// 不会先解出一张 4000×3000 的完整位图。编辑器滚动性能的核心就在这里。
-    public static func thumbnail(
+    /// 本地文件通过 `CGImageSourceCreateWithURL` 流式降采样，无需先将整文件读入内存；
+    /// 也不会先解出完整原图位图。编辑器滚动性能与低内存占用的核心都在这里。
+    static func thumbnail(
+        from source: YQImageDataSource,
+        maxPixelDimension: CGFloat,
+        scale: CGFloat
+    ) -> UIImage? {
+        guard let bitmap = thumbnailBitmap(from: source, maxPixelDimension: maxPixelDimension) else {
+            return nil
+        }
+        return UIImage(cgImage: bitmap.cgImage, scale: max(scale, 1), orientation: .up)
+    }
+
+    static func thumbnail(
         from data: Data,
         maxPixelDimension: CGFloat,
         scale: CGFloat
     ) -> UIImage? {
-        guard let bitmap = thumbnailBitmap(from: data, maxPixelDimension: maxPixelDimension) else {
-            return nil
-        }
-        return UIImage(cgImage: bitmap.cgImage, scale: max(scale, 1), orientation: .up)
+        thumbnail(from: .data(data), maxPixelDimension: maxPixelDimension, scale: scale)
     }
 
     static func thumbnailBitmap(
         from data: Data,
         maxPixelDimension: CGFloat
     ) -> ImageThumbnailBitmap? {
-        guard !data.isEmpty else { return nil }
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
-        guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+        thumbnailBitmap(from: .data(data), maxPixelDimension: maxPixelDimension)
+    }
+
+    static func thumbnailBitmap(
+        from source: YQImageDataSource,
+        maxPixelDimension: CGFloat
+    ) -> ImageThumbnailBitmap? {
+        guard let imageSource = ImageMetadata.createCGImageSource(for: source) else { return nil }
+        guard let properties = CGImageSourceCopyPropertiesAtIndex(imageSource, 0, nil) as? [CFString: Any],
               let pixelWidth = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue,
               let pixelHeight = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue,
               pixelWidth > 0, pixelHeight > 0 else { return nil }
 
-        let sourceSize = CGSize(width: pixelWidth, height: pixelHeight)
-        let targetSize = targetPixelSize(for: sourceSize, longestSide: maxPixelDimension)
+        let orientedSize = ImageMetadata.applyOrientation(
+            CGSize(width: pixelWidth, height: pixelHeight),
+            properties: properties
+        )
+        let targetSize = targetPixelSize(for: orientedSize, longestSide: max(maxPixelDimension, 1))
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceShouldCacheImmediately: true,
             kCGImageSourceThumbnailMaxPixelSize: max(targetSize.width, targetSize.height)
         ]
-        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(imageSource, 0, options as CFDictionary) else {
             return nil
         }
         return ImageThumbnailBitmap(
@@ -98,11 +218,11 @@ public enum ImageDownsampler {
     }
 }
 
-/// 清单圆点：行首可点击的附件，勾选状态由段落样式驱动，载入时统一重建。
-public final class ChecklistAttachment: NSTextAttachment {
-    public let state: ParagraphStyle.ChecklistState
+/// 清单圆点（内部实现）：行首可点击的附件，勾选状态由段落样式驱动，载入时统一重建。
+final class ChecklistAttachment: NSTextAttachment {
+    let state: YQParagraphStyle.ChecklistState
 
-    public init(state: ParagraphStyle.ChecklistState, theme: EditorTheme) {
+    init(state: YQParagraphStyle.ChecklistState, theme: YQEditorTheme) {
         self.state = state
         super.init(data: nil, ofType: nil)
         let symbolName = state == .checked ? "checkmark.circle.fill" : "circle"
@@ -118,164 +238,78 @@ public final class ChecklistAttachment: NSTextAttachment {
     }
 }
 
-/// 图片附件：负责文档中的占位、宽高比和 RTFD 存档。
+/// 图片附件（内部实现）：纯文档与布局模型，负责占位几何、宽高比与按需导出。
 ///
-/// 显示图只生成一次并缓存为稳定 `UIImage`，TextKit 重绘时不再解码原图。
-public final class ImageAttachment: NSTextAttachment {
-    public let content: ImageAttachmentContent
-    public var originalData: Data { content.originalData }
-    public var pixelSize: CGSize { content.pixelSize }
+/// 不持有常驻内存的原图 `FileWrapper`，也不持有 UI 视图；显示与缩略图懒加载
+/// 全部由所属编辑器的 `ImageAttachmentView` 闭环完成。
+final class ImageAttachment: NSTextAttachment {
+    let content: YQImageContent
+    var source: YQImageDataSource { content.source }
+    var pixelSize: CGSize { content.pixelSize }
 
-    /// 最近一次成功加载的显示图。缓存同一个 `UIImage` 实例，避免 TextKit
-    /// 每次重绘都重新包装 CGImage。
-    public var thumbnail: UIImage? {
+    /// 最近一次成功加载的显示图。未进入视口前为 `nil`。
+    var thumbnail: UIImage? {
         content.latestImage
     }
     let thumbnailMaxPixelDimension: CGFloat
-    private var displayScale: CGFloat = ImageDownsampler.fallbackScale
-    private var requestedThumbnailTarget: Int?
-    /// provider 被 TextKit 临时重建时复用同一个显示视图，避免旧视图已丢失
-    /// 缩略图层后又拿不到稳定实例。视图只向附件弱引用，不会形成循环。
-    private var displayView: ImageAttachmentView?
 
-    public init(
-        content: ImageAttachmentContent,
+    init(
+        content: YQImageContent,
         thumbnailMaxPixelDimension: CGFloat
     ) {
         self.content = content
         self.thumbnailMaxPixelDimension = max(thumbnailMaxPixelDimension, 1)
-        // RTFD 的附件文件包装由 NSTextAttachment 自己维护。这里放压缩原图而不是
-        // `UIImage`：TextKit 只负责携带字节，显示仍由 view provider 的缩略图层完成，
-        // 因此滚动不会走 `image(for:)`，也不会在这里解码完整原图。
-        super.init(data: content.originalData, ofType: content.contentType)
+        // 不把原图字节塞进 NSTextAttachment.contents，避免常规编辑与滚动期双份占内存；
+        // RTFD 导出时由 `makeExportFileWrapper()` 按需构造文件包装。
+        super.init(data: nil, ofType: content.contentType)
         allowsTextAttachmentView = true
         // `bounds` 只作为无文本容器上下文时的初值；编辑器布局使用
-        // attachmentBounds(for:...) 的即时结果，不再批量改写它。
+        // `attachmentBounds(for:...)` 的即时结果，不回写 `bounds`。
         bounds = CGRect(origin: .zero, size: content.pixelSize)
-    }
-
-    public override var usesTextAttachmentView: Bool { true }
-
-    /// 兼容旧的构造入口：图片字节、附件身份和显示缓存都通过 content 统一管理。
-    public convenience init(
-        thumbnail: UIImage?,
-        originalData: Data,
-        pixelSize: CGSize,
-        thumbnailMaxPixelDimension: CGFloat
-    ) {
-        let content = ImageAttachmentContent(
-            originalData: originalData,
-            pixelSize: pixelSize,
-            contentType: Self.fileType(for: originalData)
-        )
-        self.init(content: content, thumbnailMaxPixelDimension: thumbnailMaxPixelDimension)
-        if let cgImage = thumbnail?.cgImage {
-            content.recordDisplayBitmap(
-                ImageThumbnailBitmap(cgImage: cgImage, pixelSize: pixelSize)
-            )
-        }
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
     }
 
-    /// 计算显示尺寸。只依赖当前排版宽度，不修改附件状态，也不需要全篇失效。
+    override var usesTextAttachmentView: Bool { true }
+
+    /// 阻止 TextKit 意外走光栅绘制路径在主线程解码原图。
+    override func image(
+        forBounds imageBounds: CGRect,
+        textContainer: NSTextContainer?,
+        characterIndex charIndex: Int
+    ) -> UIImage? {
+        nil
+    }
+
+    override func image(
+        for bounds: CGRect,
+        attributes: [NSAttributedString.Key: Any] = [:],
+        location: any NSTextLocation,
+        textContainer: NSTextContainer?
+    ) -> UIImage? {
+        nil
+    }
+
+    /// 计算显示尺寸：纯函数，不修改任何状态，也不触发缩略图解码。
     func displayBounds(fittingWidth width: CGFloat) -> CGRect {
         let targetWidth = max(width, 1)
         let ratio = pixelSize.height / max(pixelSize.width, 1)
         return CGRect(x: 0, y: 0, width: targetWidth, height: targetWidth * ratio)
     }
 
-    @MainActor
-    func makeDisplayView() -> ImageAttachmentView {
-        let imageView: ImageAttachmentView
-        if let displayView {
-            imageView = displayView
-        } else {
-            imageView = ImageAttachmentView(
-                content: content,
-                thumbnailMaxPixelDimension: thumbnailMaxPixelDimension
-            )
-            displayView = imageView
-        }
-        imageView.textAttachment = self
-        ImageAttachmentDisplayRegistry.shared.register(imageView, for: content.id)
-        return imageView
+    /// 仅在 RTFD 导出副本上按需构造 `FileWrapper`，不回写到运行中附件以保持零内存驻留。
+    func makeExportFileWrapper() throws -> FileWrapper {
+        let rawData = try content.loadOriginalData()
+        let fileExtension = UTType(content.contentType)?.preferredFilenameExtension ?? "png"
+        let wrapper = FileWrapper(regularFileWithContents: rawData)
+        wrapper.preferredFilename = "\(content.id.uuidString).\(fileExtension)"
+        return wrapper
     }
 
-    /// 在文本容器宽度已知后设置一次初值。后续 resize 由 TextKit 重新询问 attachmentBounds。
-    func setInitialDisplayWidth(_ width: CGFloat) {
-        guard width.isFinite, width > 0 else { return }
-        bounds = displayBounds(fittingWidth: width)
-        requestThumbnail(displayWidth: width, scale: ImageDownsampler.fallbackScale)
-    }
-
-    /// 绑定时登记重绘目标，并按当前文本宽度准备显示缩略图。
-    @MainActor
-    func bind(to view: UIView, displayWidth: CGFloat) {
-        displayScale = max(view.traitCollection.displayScale, 1)
-        requestThumbnail(displayWidth: displayWidth, scale: displayScale)
-    }
-
-    func targetPixelDimension(displayWidth: CGFloat, scale: CGFloat) -> Int {
-        let budget = min(max(displayWidth, 1) * max(scale, 1), thumbnailMaxPixelDimension)
-        let sourceLongest = max(pixelSize.width, pixelSize.height)
-        return Int(max(min(budget, sourceLongest).rounded(), 1))
-    }
-
-    func cachedBitmap(for targetPixelDimension: Int) -> ImageThumbnailBitmap? {
-        if content.latestBitmap?.pixelSize.width == CGFloat(targetPixelDimension) {
-            return content.latestBitmap
-        }
-        return ImageThumbnailCache.shared.bitmap(
-            for: content.id,
-            targetPixelDimension: targetPixelDimension
-        )
-    }
-
-    nonisolated func applyThumbnail(_ bitmap: ImageThumbnailBitmap) {
-        content.recordDisplayBitmap(bitmap)
-        let contentID = content.id
-        Task { @MainActor in
-            ImageAttachmentDisplayRegistry.shared.invalidate(contentID)
-        }
-    }
-
-    private func requestThumbnail(displayWidth: CGFloat, scale: CGFloat) {
-        guard displayWidth.isFinite, displayWidth > 1 else { return }
-        let target = targetPixelDimension(displayWidth: displayWidth, scale: scale)
-        guard requestedThumbnailTarget != target else { return }
-        requestedThumbnailTarget = target
-        let generation = content.beginThumbnailRequest()
-
-        if let cached = ImageThumbnailCache.shared.bitmap(
-            for: content.id,
-            targetPixelDimension: target
-        ) {
-            guard content.installThumbnail(cached, generation: generation) else { return }
-            let contentID = content.id
-            Task { @MainActor in
-                ImageAttachmentDisplayRegistry.shared.invalidate(contentID)
-            }
-            return
-        }
-
-        Task { [content] in
-            guard let bitmap = await ImageThumbnailPipeline.shared.thumbnail(
-                for: content,
-                targetPixelDimension: target
-            ) else { return }
-            guard content.installThumbnail(bitmap, generation: generation) else { return }
-            let contentID = content.id
-            await MainActor.run {
-                ImageAttachmentDisplayRegistry.shared.invalidate(contentID)
-            }
-        }
-    }
-
-    /// 按 TextKit 2 的附件协议协商尺寸。图片宽度跟随行片段，不写 `bounds`。
-    public override func attachmentBounds(
+    /// 按 TextKit 2 的附件协议协商尺寸。图片宽度跟随行片段，纯计算无副作用。
+    override func attachmentBounds(
         for attributes: [NSAttributedString.Key: Any],
         location: any NSTextLocation,
         textContainer: NSTextContainer?,
@@ -290,87 +324,77 @@ public final class ImageAttachment: NSTextAttachment {
         } else {
             containerWidth = bounds.width
         }
-        requestThumbnail(
-            displayWidth: containerWidth,
-            scale: displayScale
-        )
         return displayBounds(fittingWidth: containerWidth)
     }
 
     /// TextKit 2 通过 view provider 呈现图片，不再逐帧调用 `image(for:)` 绘制。
-    public override func viewProvider(
+    override func viewProvider(
         for parentView: UIView?,
         location: any NSTextLocation,
         textContainer: NSTextContainer?
     ) -> NSTextAttachmentViewProvider? {
-        let provider = ImageAttachmentViewProvider(
+        ImageAttachmentViewProvider(
             textAttachment: self,
             parentView: parentView,
             textLayoutManager: textContainer?.textLayoutManager,
             location: location
         )
-        return provider
     }
 
     /// 点击查看时按需解码完整原图；此方法不在排版或滚动路径调用。
-    public func decodedOriginalImage() -> UIImage? {
+    func decodedOriginalImage() -> UIImage? {
         content.decodedOriginalImage()
-    }
-
-    /// 根据文件头选择 UTI，保证 RTFD 打包时不会把原图误标成 PNG。
-    static func fileType(for data: Data) -> String {
-        let bytes = [UInt8](data.prefix(12))
-        if bytes.count >= 3, bytes[0] == 0xFF, bytes[1] == 0xD8, bytes[2] == 0xFF {
-            return "public.jpeg"
-        }
-        if bytes.count >= 12,
-           bytes[0] == 0x52, bytes[1] == 0x49, bytes[2] == 0x46, bytes[3] == 0x46,
-           bytes[8] == 0x57, bytes[9] == 0x45, bytes[10] == 0x42, bytes[11] == 0x50 {
-            return "org.webmproject.webp"
-        }
-        return "public.png"
     }
 }
 
+/// 实例级图片显示视图注册表：归属于单个 `YQEditorTextView`，彻底避免多编辑器实例互相误删视图。
+///
+/// 在 provider 被 TextKit 临时重建时按 `content.id` 稳定复用同一个 `ImageAttachmentView`；
+/// 附件从当前文档移除时，由 `prune(keeping:)` 取消未完成的解码任务、摘除视图并释放引用。
 @MainActor
 final class ImageAttachmentDisplayRegistry {
-    static let shared = ImageAttachmentDisplayRegistry()
+    private var views: [UUID: ImageAttachmentView] = [:]
 
-    private final class WeakView {
-        weak var view: ImageAttachmentView?
-
-        init(_ view: ImageAttachmentView) {
-            self.view = view
+    func displayView(for attachment: ImageAttachment) -> ImageAttachmentView {
+        let contentID = attachment.content.id
+        let imageView: ImageAttachmentView
+        if let existing = views[contentID] {
+            imageView = existing
+        } else {
+            imageView = ImageAttachmentView(
+                content: attachment.content,
+                thumbnailMaxPixelDimension: attachment.thumbnailMaxPixelDimension
+            )
+            views[contentID] = imageView
         }
+        imageView.textAttachment = attachment
+        return imageView
     }
 
-    private var views: [UUID: WeakView] = [:]
-
-    func register(_ view: ImageAttachmentView, for contentID: UUID) {
-        views[contentID] = WeakView(view)
+    func existingView(for contentID: UUID) -> ImageAttachmentView? {
+        views[contentID]
     }
 
-    func invalidate(_ contentID: UUID) {
-        guard let view = views[contentID]?.view else {
-            views[contentID] = nil
-            return
-        }
-        view.refreshDisplay()
-    }
-
-    /// 文本同步或用户删除附件后调用。view provider 的安装是懒执行的，
-    /// 因此这里只移除已经存在、但当前文档已不再引用的旧图层。
+    /// 回收已不在当前文档内的旧视图；只影响当前编辑器实例，绝不波及其他编辑器。
     func prune(keeping contentIDs: Set<UUID>) {
         let staleIDs = views.keys.filter { !contentIDs.contains($0) }
         for contentID in staleIDs {
-            views[contentID]?.view?.removeFromSuperview()
-            views[contentID] = nil
+            guard let view = views.removeValue(forKey: contentID) else { continue }
+            view.cancelInFlightThumbnailRequest()
+            view.removeFromSuperview()
         }
     }
 
+    func removeAll() {
+        for view in views.values {
+            view.cancelInFlightThumbnailRequest()
+            view.removeFromSuperview()
+        }
+        views.removeAll()
+    }
 }
 
-/// 图片的视图层。TextKit 只负责放置 view，滚动时由 CALayer 合成缓存位图。
+/// 图片的视图提供者。TextKit 负责放置 view，滚动时由 `CALayer.contents` 合成缓存位图。
 private final class ImageAttachmentViewProvider: NSTextAttachmentViewProvider {
     private weak var parentView: UIView?
 
@@ -395,24 +419,52 @@ private final class ImageAttachmentViewProvider: NSTextAttachmentViewProvider {
             super.loadView()
             return
         }
+        assert(Thread.isMainThread, "NSTextAttachmentViewProvider.loadView 必须在主线程调用")
         nonisolated(unsafe) let unsafeAttachment = attachment
+        nonisolated(unsafe) let unsafeParent = parentView
         view = MainActor.assumeIsolated {
-            unsafeAttachment.makeDisplayView()
+            if let editor = Self.enclosingEditor(from: unsafeParent) {
+                return editor.imageDisplayRegistry.displayView(for: unsafeAttachment)
+            }
+            let standalone = ImageAttachmentView(
+                content: unsafeAttachment.content,
+                thumbnailMaxPixelDimension: unsafeAttachment.thumbnailMaxPixelDimension
+            )
+            standalone.textAttachment = unsafeAttachment
+            return standalone
         }
+    }
+
+    @MainActor
+    private static func enclosingEditor(from view: UIView?) -> YQEditorTextView? {
+        var cursor = view
+        while let current = cursor {
+            if let editor = current as? YQEditorTextView {
+                return editor
+            }
+            cursor = current.superview
+        }
+        return nil
     }
 }
 
-/// 单个附件在屏幕上的显示层。宽度变化时才请求新目标尺寸；滚动和重绘不触发解码。
+/// 单个附件在屏幕上的显示层（缩略图请求的唯一驱动源）。
+///
+/// 仅在视图拥有有效宽度后按真实 `displayScale` 懒加载缩略图；滚出窗口时自动取消未完成的解码任务，
+/// 尺寸稳定时复用已有 `CALayer.contents`，滚动和重绘不触发解码。
 @MainActor
 final class ImageAttachmentView: UIView {
-    private let content: ImageAttachmentContent
+    private let content: YQImageContent
     private let thumbnailMaxPixelDimension: CGFloat
     private var requestedTargetPixelDimension: Int?
+    private var appliedTargetPixelDimension: Int?
     private var requestGeneration = 0
+    private var thumbnailTask: Task<Void, Never>?
+    private var wasAttachedToWindow = false
     weak var textAttachment: ImageAttachment?
 
     init(
-        content: ImageAttachmentContent,
+        content: YQImageContent,
         thumbnailMaxPixelDimension: CGFloat
     ) {
         self.content = content
@@ -431,9 +483,22 @@ final class ImageAttachmentView: UIView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    override func didMoveToSuperview() {
+        super.didMoveToSuperview()
+        if superview != nil {
+            requestThumbnailIfNeeded()
+        }
+    }
+
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        requestThumbnailIfNeeded()
+        if window != nil {
+            wasAttachedToWindow = true
+            requestThumbnailIfNeeded()
+        } else if wasAttachedToWindow {
+            wasAttachedToWindow = false
+            cancelInFlightThumbnailRequest()
+        }
     }
 
     override func layoutSubviews() {
@@ -441,26 +506,28 @@ final class ImageAttachmentView: UIView {
         requestThumbnailIfNeeded()
     }
 
-    func refreshDisplay() {
-        guard let bitmap = content.latestBitmap else { return }
-        apply(bitmap)
+    /// 取消尚未完成的后台解码任务，并把请求状态回滚到已成功渲染的尺寸，
+    /// 确保视图重新进入视口时会补发请求。
+    func cancelInFlightThumbnailRequest() {
+        guard let task = thumbnailTask else { return }
+        task.cancel()
+        thumbnailTask = nil
+        requestGeneration += 1
+        requestedTargetPixelDimension = appliedTargetPixelDimension
     }
 
-    /// 编辑后 provider 可能被重建，但显示位图仍在压缩内容缓存里。只补回 CALayer
-    /// 内容，不触发缩略图生成或原图解码。
+    /// 编辑后 provider 可能被重建，但显示位图仍在缓存里。只补回 `CALayer` 内容，
+    /// 不触发额外缩略图生成或原图解码；若尚未解码则按当前宽度发起懒加载。
     func refreshDisplayIfNeeded() {
-        guard let bitmap = content.latestBitmap else {
-            requestThumbnailIfNeeded()
-            return
+        if let bitmap = content.latestBitmap,
+           (layer.contents as AnyObject?) !== (bitmap.cgImage as AnyObject) {
+            layer.contents = bitmap.cgImage
         }
-        if (layer.contents as AnyObject?) !== (bitmap.cgImage as AnyObject) {
-            apply(bitmap)
-        }
+        requestThumbnailIfNeeded()
     }
 
     /// 当前视口内的附件必须处于可显示状态。TextKit 重建 fragment 时可能先把
-    /// provider view 隐藏或清掉图层，再等下一次滚动才恢复；这里把这些状态
-    /// 一起归一化，保证编辑后无需滑动就能重新看到图片。
+    /// provider view 隐藏或清掉图层，这里把状态归一化，保证编辑后无需滑动即可显示。
     func prepareForPresentation() {
         isHidden = false
         alpha = 1
@@ -475,13 +542,15 @@ final class ImageAttachmentView: UIView {
         let target = targetPixelDimension(displayWidth: width, scale: scale)
         guard requestedTargetPixelDimension != target else { return }
 
+        thumbnailTask?.cancel()
+        thumbnailTask = nil
         requestedTargetPixelDimension = target
         requestGeneration += 1
         let generation = requestGeneration
 
         let cache = ImageThumbnailCache.shared
         if let cached = cache.bitmap(for: content.id, targetPixelDimension: target) {
-            apply(cached)
+            apply(cached, targetPixelDimension: target)
             return
         }
 
@@ -491,18 +560,25 @@ final class ImageAttachmentView: UIView {
         }
 
         let content = content
-        Task { [weak self, content] in
-            guard let bitmap = await ImageThumbnailPipeline.shared.thumbnail(
+        thumbnailTask = Task { [weak self, content] in
+            let bitmap = await ImageThumbnailPipeline.shared.thumbnail(
                 for: content,
                 targetPixelDimension: target
-            ) else { return }
-            guard let self, requestGeneration == generation else { return }
-            apply(bitmap)
+            )
+            guard !Task.isCancelled, let self, self.requestGeneration == generation else { return }
+            self.thumbnailTask = nil
+            guard let bitmap else {
+                // 解码失败时回滚请求状态，允许后续重试。
+                self.requestedTargetPixelDimension = self.appliedTargetPixelDimension
+                return
+            }
+            self.apply(bitmap, targetPixelDimension: target)
         }
     }
 
-    private func apply(_ bitmap: ImageThumbnailBitmap) {
+    private func apply(_ bitmap: ImageThumbnailBitmap, targetPixelDimension: Int) {
         layer.contents = bitmap.cgImage
+        appliedTargetPixelDimension = targetPixelDimension
         content.recordDisplayBitmap(bitmap)
     }
 

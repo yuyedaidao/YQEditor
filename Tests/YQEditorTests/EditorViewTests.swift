@@ -1,22 +1,22 @@
 import XCTest
 @testable import YQEditor
 
-/// 视图级回归：撤销、换文档、换主题、附件视图都只有经过 `RichEditorTextView` 才暴露。
+/// 视图级回归：撤销、换文档、换主题、附件视图都只有经过 `YQEditorTextView` 才暴露。
 @MainActor
 final class EditorViewTests: XCTestCase {
-    private func makeView(_ string: String) -> (RichEditorTextView, UndoManager) {
+    private func makeView(_ string: String) -> (YQEditorTextView, UndoManager) {
         let undoManager = UndoManager()
         // 每个命令单独成组才能逐条撤销；真实使用中命令分散在不同事件里。
         undoManager.groupsByEvent = false
-        let view = RichEditorTextView()
+        let view = YQEditorTextView()
         view.frame = CGRect(x: 0, y: 0, width: 320, height: 480)
         view.undoManagerOverride = undoManager
         view.setDocument(NSAttributedString(string: string))
         return (view, undoManager)
     }
 
-    private func style(_ view: RichEditorTextView, at index: Int) -> ParagraphStyle {
-        ParagraphEditing.style(in: view.textStorage, at: index)
+    private func style(_ view: YQEditorTextView, at index: Int) -> YQParagraphStyle {
+        YQParagraphEditing.style(in: view.textStorage, at: index)
     }
 
     /// `groupsByEvent = false` 时必须显式分组，记录才一一对应命令。
@@ -93,7 +93,7 @@ final class EditorViewTests: XCTestCase {
 
     func testThemeChangeAppliesToExistingText() {
         let (view, _) = makeView("文字")
-        view.theme = EditorTheme(backgroundColor: .black, textColor: .systemRed, tintColor: .systemBlue)
+        view.theme = YQEditorTheme(backgroundColor: .black, textColor: .systemRed, tintColor: .systemBlue)
 
         XCTAssertEqual(view.backgroundColor, .black)
         XCTAssertEqual(
@@ -108,7 +108,7 @@ final class EditorViewTests: XCTestCase {
         view.selectedRange = NSRange(location: 0, length: 2)
         grouped(undoManager) { view.perform(.setTextColor(.systemPurple)) }
 
-        view.theme = EditorTheme(backgroundColor: .black, textColor: .systemRed, tintColor: .systemBlue)
+        view.theme = YQEditorTheme(backgroundColor: .black, textColor: .systemRed, tintColor: .systemBlue)
 
         func color(at index: Int) -> UIColor? {
             view.textStorage.attribute(.foregroundColor, at: index, effectiveRange: nil) as? UIColor
@@ -118,8 +118,8 @@ final class EditorViewTests: XCTestCase {
     }
 
     func testImageAttachmentUsesViewProviderInsteadOfDirectRasterDrawing() throws {
-        let content = ImageAttachmentContent(
-            originalData: makeTestImageData(width: 20, height: 10),
+        let content = YQImageContent(
+            source: .data(makeTestImageData(width: 20, height: 10)),
             pixelSize: CGSize(width: 20, height: 10),
             contentType: "public.jpeg"
         )
@@ -153,7 +153,7 @@ final class EditorViewTests: XCTestCase {
         let attachment = try XCTUnwrap(
             view.textStorage.attribute(.attachment, at: range.location, effectiveRange: nil) as? ImageAttachment
         )
-        var tapped: ImageAttachmentContent?
+        var tapped: YQImageContent?
         view.onImageTap = { tapped = $0 }
 
         let selectionBefore = view.selectedRange
@@ -263,8 +263,8 @@ final class EditorViewTests: XCTestCase {
         let caret = view.textStorage.length
         view.textStorage.replaceCharacters(in: NSRange(location: caret, length: 0), with: "编辑")
         view.selectedRange = NSRange(location: caret + 2, length: 0)
-        view.textViewDidChange(view)
-        view.textViewDidChangeSelection(view)
+        view.delegateProxy.textViewDidChange(view)
+        view.delegateProxy.textViewDidChangeSelection(view)
 
         try await waitUntil(description: "普通编辑后图片视图必须自动恢复，不能等滚动") {
             attachments.allSatisfy {
@@ -314,8 +314,8 @@ final class EditorViewTests: XCTestCase {
             selectedRange: NSRange(location: 5, length: 0)
         )
         view.unmarkText()
-        view.textViewDidChange(view)
-        view.textViewDidChangeSelection(view)
+        view.delegateProxy.textViewDidChange(view)
+        view.delegateProxy.textViewDidChangeSelection(view)
 
         try await waitUntil(description: "输入法提交后图片必须持续可见") {
             attachments.allSatisfy {
@@ -349,10 +349,10 @@ final class EditorViewTests: XCTestCase {
     }
 
     func testRTFDImageIsReflowedToCurrentEditorWidth() throws {
-        let session = TextEditingSession()
+        let session = YQEditorSession()
         session.insertImage(makeTestImage(width: 400, height: 200), at: NSRange(location: 0, length: 0), maxWidth: 320)
-        let data = try RichTextDocument.data(from: session.text)
-        let restored = try RichTextDocument.attributedString(from: data)
+        let data = try YQEditorDocument.data(from: session.text)
+        let restored = try YQEditorDocument.attributedString(from: data)
 
         let (view, _) = makeView("")
         view.setDocument(restored)
@@ -387,7 +387,7 @@ final class EditorViewTests: XCTestCase {
             }
         )
         view.textStorage.replaceCharacters(in: range, with: "")
-        view.textViewDidChange(view)
+        view.delegateProxy.textViewDidChange(view)
 
         XCTAssertNil(overlay.superview, "删除附件后旧图片层必须移除")
         XCTAssertTrue(view.superview === container, "清理图片层不能误删编辑器视图")
@@ -519,7 +519,7 @@ final class EditorViewTests: XCTestCase {
 
         view.selectedRange = NSRange(location: view.textStorage.length, length: 0)
         view.insertText("编辑")
-        view.textViewDidChange(view)
+        view.delegateProxy.textViewDidChange(view)
         try await waitUntil(description: "编辑后的图片必须立即恢复") {
             attachments.allSatisfy {
                 self.imageView(for: $0, in: view)?.layer.contents != nil
@@ -570,9 +570,6 @@ final class EditorViewTests: XCTestCase {
         }
         let attachments = imageAttachments(in: view)
         XCTAssertEqual(attachments.count, 4)
-        try await waitUntil(description: "第二批图片的缩略图也应完成生成") {
-            attachments.allSatisfy { $0.content.latestBitmap != nil }
-        }
 
         let lastAttachment = try XCTUnwrap(attachments.last)
         if let existing = imageViews(in: view).first(where: { $0.textAttachment === lastAttachment }) {
@@ -582,15 +579,317 @@ final class EditorViewTests: XCTestCase {
         let maxOffset = max(view.contentSize.height - view.bounds.height, 0)
         view.setContentOffset(CGPoint(x: 0, y: maxOffset), animated: false)
         view.layoutIfNeeded()
-        view.scrollViewDidEndDecelerating(view)
+        view.delegateProxy.scrollViewDidEndDecelerating(view)
 
-        try await waitUntil(description: "滚动结束时，新进入视口的图片必须自动挂载") {
+        try await waitUntil(description: "滚动结束时，新进入视口的图片必须自动挂载并懒解码出缩略图") {
             guard let imageView = self.imageView(for: lastAttachment, in: view) else { return false }
-            return imageView.layer.contents != nil && !imageView.isHidden
+            return lastAttachment.content.latestBitmap != nil
+                && imageView.layer.contents != nil
+                && !imageView.isHidden
         }
     }
 
-    private func imageAttachment(in view: RichEditorTextView) -> ImageAttachment? {
+    func testSessionSharesTextStorageAsSingleSourceOfTruth() {
+        let (view, undoManager) = makeView("第一段\n第二段")
+        XCTAssertTrue(view.editingSession.text === view.textStorage, "内核必须直接共享 textStorage，避免双份拷贝")
+
+        view.selectedRange = NSRange(location: 0, length: 3)
+        grouped(undoManager) { view.perform(.setTextStyle(.heading)) }
+        XCTAssertTrue(view.editingSession.text === view.textStorage)
+
+        grouped(undoManager) { view.insertImage(originalData: makeTestImageData(width: 200, height: 100)) }
+        XCTAssertTrue(view.editingSession.text === view.textStorage)
+
+        undoManager.undo()
+        XCTAssertTrue(view.editingSession.text === view.textStorage)
+
+        view.setDocument(NSAttributedString(string: "新文档"))
+        XCTAssertTrue(view.editingSession.text === view.textStorage, "setDocument 必须原地更新存储，不得替换底层引用")
+        XCTAssertEqual(view.editingSession.text.string, "新文档")
+    }
+
+    func testMultipleEditorInstancesIsolateImageDisplayRegistries() async throws {
+        let (editorA, undoA, windowA) = makeHostedView("文档 A")
+        let (editorB, undoB, windowB) = makeHostedView("文档 B")
+        defer {
+            windowA.isHidden = true
+            windowB.isHidden = true
+        }
+
+        grouped(undoA) { editorA.insertImage(originalData: makeTestImageData(width: 400, height: 300)) }
+        grouped(undoB) { editorB.insertImage(originalData: makeTestImageData(width: 400, height: 300)) }
+
+        let attachmentA = try XCTUnwrap(imageAttachment(in: editorA))
+        let attachmentB = try XCTUnwrap(imageAttachment(in: editorB))
+
+        try await waitUntil(description: "两个编辑器的图片都应完成挂载与渲染") {
+            self.imageView(for: attachmentA, in: editorA)?.layer.contents != nil
+                && self.imageView(for: attachmentB, in: editorB)?.layer.contents != nil
+        }
+
+        // 清空编辑器 A 的文档会回收编辑器 A 的图片视图，绝不能误删编辑器 B 的图片视图。
+        editorA.setDocument(NSAttributedString(string: "已清空"))
+
+        XCTAssertNil(editorA.imageDisplayRegistry.existingView(for: attachmentA.content.id))
+        let survivingB = try XCTUnwrap(self.imageView(for: attachmentB, in: editorB))
+        XCTAssertNotNil(survivingB.superview, "清理编辑器 A 不得影响编辑器 B 中正常显示的图片")
+        XCTAssertNotNil(survivingB.layer.contents)
+    }
+
+    func testInsertingImageDecodesThumbnailOnlyOnceWithoutFallbackScaleDoubleDecode() async throws {
+        let (view, undoManager, window) = makeHostedView("前文")
+        defer { window.isHidden = true }
+
+        grouped(undoManager) {
+            view.insertImage(originalData: makeTestImageData(width: 2400, height: 1800))
+        }
+        let attachment = try XCTUnwrap(imageAttachment(in: view))
+
+        try await waitUntil(description: "图片挂载后应由视图层完成一次缩略图解码") {
+            self.imageView(for: attachment, in: view)?.layer.contents != nil
+        }
+        try await Task.sleep(nanoseconds: 120_000_000)
+
+        XCTAssertEqual(
+            attachment.content.thumbnailBuildCount,
+            1,
+            "图片插入到挂载全程只应按真实 displayScale 解码一次，不能先 2x 再 3x 重复解码"
+        )
+        XCTAssertEqual(attachment.content.originalDecodeCount, 0)
+    }
+
+    func testOffscreenInsertedImageDoesNotDecodeThumbnailUntilMounted() async throws {
+        let longText = String(repeating: "长文段落内容\n", count: 80)
+        let (view, _) = makeView(longText)
+        let session = view.editingSession
+        session.insertImage(
+            originalData: makeTestImageData(width: 1200, height: 800),
+            at: NSRange(location: session.text.length, length: 0),
+            maxWidth: 300
+        )
+
+        let attachment = try XCTUnwrap(imageAttachment(in: view))
+        try await Task.sleep(nanoseconds: 80_000_000)
+
+        XCTAssertEqual(
+            attachment.content.thumbnailBuildCount,
+            0,
+            "未挂载/未进入视口的图片不应提前消耗 CPU 解码缩略图"
+        )
+        XCTAssertNil(attachment.thumbnail)
+    }
+
+    func testLocalIntersectingParagraphRangesMatchesFullScanOnLongDocument() {
+        let lines = (0..<500).map { "第 \($0) 段测试文本内容" }.joined(separator: "\n") + "\n"
+        let text = NSAttributedString(string: lines)
+        let allParagraphs = YQParagraphEditing.paragraphRanges(in: text)
+
+        let probes: [NSRange] = [
+            NSRange(location: 0, length: 0),
+            NSRange(location: 0, length: 5),
+            NSRange(location: allParagraphs[120].location + 2, length: 30),
+            NSRange(location: allParagraphs[499].location, length: allParagraphs[499].length),
+            NSRange(location: text.length, length: 0),
+            NSRange(location: text.length, length: 5)
+        ]
+
+        for probe in probes {
+            let expected: [NSRange]
+            if probe.length == 0 {
+                expected = [YQParagraphEditing.paragraphRange(in: text, at: probe.location)]
+            } else {
+                let filtered = allParagraphs.filter {
+                    NSIntersectionRange($0, probe).length > 0 || ($0.length == 0 && $0.location == probe.location)
+                }
+                expected = filtered
+            }
+            let actual = YQParagraphEditing.paragraphRanges(in: text, intersecting: probe)
+            XCTAssertEqual(actual, expected, "局部扫描结果必须与全篇切分过滤完全等价（probe=\(probe)）")
+        }
+    }
+
+    // MARK: - 阶段二：无选区输入格式、清单精确交互与混合撤销
+
+    func testZeroLengthEmphasisAndTextColorUpdateTypingAttributesAndApplyToTypedText() {
+        let (view, undoManager) = makeView("普通")
+        view.selectedRange = NSRange(location: 2, length: 0)
+
+        view.perform(.toggleEmphasis(.bold))
+        view.perform(.setTextColor(.systemBlue))
+        XCTAssertFalse(undoManager.canUndo, "无选区预设输入格式不应产生空撤销记录")
+        XCTAssertTrue(YQParagraphEditing.emphases(in: view.typingAttributes).contains(.bold))
+        XCTAssertTrue((view.typingAttributes[.foregroundColor] as? UIColor)?.isEqual(UIColor.systemBlue) == true)
+
+        view.insertText("加粗")
+        XCTAssertTrue(YQParagraphEditing.hasEmphasis(.bold, in: view.textStorage, range: NSRange(location: 2, length: 2)))
+        XCTAssertTrue(
+            (view.textStorage.attribute(.foregroundColor, at: 2, effectiveRange: nil) as? UIColor)?
+                .isEqual(UIColor.systemBlue) == true
+        )
+
+        // 光标移动到加粗文字之后，typingAttributes 应自动继承粗体。
+        view.selectedRange = NSRange(location: 4, length: 0)
+        view.delegateProxy.textViewDidChangeSelection(view)
+        XCTAssertTrue(YQParagraphEditing.emphases(in: view.typingAttributes).contains(.bold))
+    }
+
+    func testChecklistHitTestingRejectsTrailingBlankSpace() {
+        let (view, undoManager, window) = makeHostedView("买菜")
+        defer { window.isHidden = true }
+
+        grouped(undoManager) { view.perform(.setList(.checklist)) }
+        view.layoutIfNeeded()
+
+        // 点击该行最右侧空白区域，绝不能误判命中圆点。
+        let trailingBlankPoint = CGPoint(x: view.bounds.width - 12, y: 24)
+        XCTAssertNil(view.checklistMarkerLocation(at: trailingBlankPoint), "点击清单行尾空白处不应误触发勾选")
+
+        // 点击圆点本身位置应准确命中索引 0。
+        let markerPoint = CGPoint(x: view.textContainerInset.left + 12, y: view.textContainerInset.top + 12)
+        XCTAssertEqual(view.checklistMarkerLocation(at: markerPoint), 0, "点击圆点热区应准确命中清单附件")
+    }
+
+    func testBackspaceAtChecklistContentStartExitsChecklistAndSupportsUndo() {
+        let (view, undoManager) = makeView("买菜")
+        grouped(undoManager) { view.perform(.setList(.checklist)) }
+        XCTAssertEqual(view.textStorage.string, "\u{FFFC}\t买菜")
+
+        // 模拟光标在正文首字符（location = 2）按退格键删除制表符（range = {1, 1}）。
+        view.selectedRange = NSRange(location: 2, length: 0)
+        var allowed = true
+        grouped(undoManager) {
+            allowed = view.delegateProxy.textView(view, shouldChangeTextIn: NSRange(location: 1, length: 1), replacementText: "")
+        }
+        XCTAssertFalse(allowed, "清单前缀退格应由编辑器接管")
+        XCTAssertEqual(view.textStorage.string, "买菜", "退格退出清单应保留正文文字")
+        XCTAssertEqual(style(view, at: 0).listKind, .none)
+
+        undoManager.undo()
+        XCTAssertEqual(view.textStorage.string, "\u{FFFC}\t买菜", "撤销退出清单应恢复圆点与制表符")
+        XCTAssertEqual(style(view, at: 0).listKind, .checklist)
+    }
+
+    func testCaretInsideChecklistPrefixClampsToContentStart() {
+        let (view, undoManager) = makeView("买菜")
+        grouped(undoManager) { view.perform(.setList(.checklist)) }
+
+        view.selectedRange = NSRange(location: 0, length: 0)
+        view.delegateProxy.textViewDidChangeSelection(view)
+        XCTAssertEqual(view.selectedRange, NSRange(location: 2, length: 0), "光标落到圆点前应自动矫正到正文起点")
+    }
+
+    func testMixedCommandsUndoAndRedoRestoreFullState() {
+        let (view, undoManager) = makeView("第一行")
+        view.selectedRange = NSRange(location: 0, length: 3)
+        grouped(undoManager) { view.perform(.setList(.checklist)) }
+        grouped(undoManager) { view.perform(.toggleEmphasis(.bold)) }
+        view.selectedRange = NSRange(location: view.textStorage.length, length: 0)
+        grouped(undoManager) {
+            _ = view.delegateProxy.textView(view, shouldChangeTextIn: view.selectedRange, replacementText: "\n")
+        }
+
+        XCTAssertEqual(YQParagraphEditing.paragraphRanges(in: view.textStorage).count, 2)
+
+        // 连续撤销 3 步回到初始纯文本。
+        undoManager.undo()
+        undoManager.undo()
+        undoManager.undo()
+        XCTAssertEqual(view.textStorage.string, "第一行")
+        XCTAssertEqual(style(view, at: 0).listKind, .none)
+
+        // 连续重做 3 步完整恢复。
+        undoManager.redo()
+        undoManager.redo()
+        undoManager.redo()
+        XCTAssertEqual(YQParagraphEditing.paragraphRanges(in: view.textStorage).count, 2)
+        XCTAssertEqual(style(view, at: 0).listKind, .checklist)
+    }
+
+    // MARK: - 阶段三：DelegateProxy 转发、YQEditorController 与本地化
+
+    func testExternalDelegateReceivesForwardedEventsWithoutBreakingSDK() {
+        final class SpyDelegate: NSObject, UITextViewDelegate {
+            var didChangeCount = 0
+            var didChangeSelectionCount = 0
+            var didEndEditingCount = 0
+            var willBeginDraggingCount = 0
+
+            func textViewDidChange(_ textView: UITextView) { didChangeCount += 1 }
+            func textViewDidChangeSelection(_ textView: UITextView) { didChangeSelectionCount += 1 }
+            func textViewDidEndEditing(_ textView: UITextView) { didEndEditingCount += 1 }
+            func scrollViewWillBeginDragging(_ scrollView: UIScrollView) { willBeginDraggingCount += 1 }
+        }
+
+        let (view, undoManager) = makeView("条目")
+        let spy = SpyDelegate()
+        view.delegate = spy
+
+        XCTAssertTrue(view.delegate === spy, "对外读取 delegate 应返回宿主设置的代理")
+        XCTAssertTrue(
+            view.delegateProxy.responds(to: #selector(UIScrollViewDelegate.scrollViewWillBeginDragging(_:))),
+            "SDK 未实现的 UIScrollViewDelegate 方法应能通过 responds(to:) 暴露并转发"
+        )
+
+        // 验证 SDK 内部列表回车逻辑未被外部 delegate 破坏。
+        grouped(undoManager) { view.perform(.setList(.bulleted)) }
+        view.selectedRange = NSRange(location: 2, length: 0)
+        grouped(undoManager) {
+            let allowed = view.delegateProxy.textView(view, shouldChangeTextIn: view.selectedRange, replacementText: "\n")
+            XCTAssertFalse(allowed, "列表回车仍应由 SDK 内部处理")
+        }
+        XCTAssertEqual(style(view, at: view.selectedRange.location).listKind, .bulleted)
+
+        // 验证通知类事件同步转发到宿主外部代理（此前设置 selectedRange 已正常触发过选区转发）。
+        let selectionCountBefore = spy.didChangeSelectionCount
+        XCTAssertGreaterThan(selectionCountBefore, 0, "UIKit 触发的选区变化应已真实转发到外部代理")
+        view.delegateProxy.textViewDidChange(view)
+        view.delegateProxy.textViewDidChangeSelection(view)
+        view.delegateProxy.textViewDidEndEditing(view)
+        XCTAssertEqual(spy.didChangeCount, 1)
+        XCTAssertEqual(spy.didChangeSelectionCount, selectionCountBefore + 1)
+        XCTAssertEqual(spy.didEndEditingCount, 1)
+    }
+
+    func testRichEditorControllerQueuesBeforeAttachAndSyncsState() throws {
+        let controller = YQEditorController()
+        XCTAssertFalse(controller.isAttached)
+        XCTAssertThrowsError(try controller.exportDocumentData())
+
+        // 挂载前入队文档与样式命令。
+        controller.setDocument(NSAttributedString(string: "控制器标题"))
+        controller.perform(.setTextStyle(.title))
+
+        let (view, undoManager) = makeView("")
+        controller.attach(to: view)
+
+        XCTAssertTrue(controller.isAttached)
+        XCTAssertEqual(view.textStorage.string, "控制器标题")
+        XCTAssertEqual(controller.state.textStyle, .title, "控制器状态应实时反映最新段落样式")
+
+        grouped(undoManager) {
+            controller.perform(.setList(.checklist))
+        }
+        XCTAssertEqual(controller.state.listKind, .checklist)
+        XCTAssertTrue(controller.state.canUndo)
+
+        let exported = try controller.exportDocumentData()
+        XCTAssertFalse(exported.isEmpty)
+
+        controller.detach(from: view)
+        XCTAssertFalse(controller.isAttached)
+    }
+
+    func testCustomLocalizationAppliesToEditorAndToolbar() {
+        let custom = YQEditorLocalization(format: "Style", editorLabel: "Custom Notes Area")
+        let view = YQEditorTextView(theme: .notes, localization: custom)
+        XCTAssertEqual(view.accessibilityLabel, "Custom Notes Area")
+
+        let english = YQEditorLocalization.bundled(languageCode: "en")
+        view.localization = english
+        XCTAssertEqual(view.accessibilityLabel, "Text Editor")
+    }
+
+    private func imageAttachment(in view: YQEditorTextView) -> ImageAttachment? {
         var result: ImageAttachment?
         view.textStorage.enumerateAttribute(
             .attachment,
@@ -604,7 +903,7 @@ final class EditorViewTests: XCTestCase {
         return result
     }
 
-    private func imageAttachments(in view: RichEditorTextView) -> [ImageAttachment] {
+    private func imageAttachments(in view: YQEditorTextView) -> [ImageAttachment] {
         var result: [ImageAttachment] = []
         view.textStorage.enumerateAttribute(
             .attachment,
@@ -619,7 +918,7 @@ final class EditorViewTests: XCTestCase {
 
     private func makeHostedView(
         _ string: String
-    ) -> (RichEditorTextView, UndoManager, UIWindow) {
+    ) -> (YQEditorTextView, UndoManager, UIWindow) {
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
         let controller = UIViewController()
         window.rootViewController = controller
@@ -646,14 +945,14 @@ final class EditorViewTests: XCTestCase {
 
     private func imageView(
         for attachment: ImageAttachment,
-        in view: RichEditorTextView
+        in view: YQEditorTextView
     ) -> ImageAttachmentView? {
         imageViews(in: view).first { $0.textAttachment === attachment && $0.superview != nil }
     }
 
     private func installOverlay(
         for attachment: ImageAttachment,
-        in view: RichEditorTextView,
+        in view: YQEditorTextView,
         mount: Bool = true
     ) throws -> (NSTextAttachmentViewProvider, ImageAttachmentView) {
         let location = try textLocation(of: attachment, in: view)
@@ -674,7 +973,7 @@ final class EditorViewTests: XCTestCase {
 
     private func textLocation(
         of attachment: ImageAttachment,
-        in view: RichEditorTextView
+        in view: YQEditorTextView
     ) throws -> any NSTextLocation {
         var attachmentIndex: Int?
         view.textStorage.enumerateAttribute(
@@ -695,7 +994,7 @@ final class EditorViewTests: XCTestCase {
 
     private func textKitBounds(
         for attachment: ImageAttachment,
-        in view: RichEditorTextView,
+        in view: YQEditorTextView,
         width: CGFloat
     ) -> CGRect {
         guard let location = view.textLayoutManager?.documentRange.location else {
