@@ -251,12 +251,120 @@ public enum YQParagraphEditing {
                 }
             case .highlight:
                 if add {
-                    text.addAttribute(.backgroundColor, value: theme.highlightColor, range: runRange)
+                    text.addAttribute(
+                        .textHighlightStyle,
+                        value: NSAttributedString.TextHighlightStyle.default,
+                        range: runRange
+                    )
+                    text.addAttribute(
+                        .textHighlightColorScheme,
+                        value: theme.defaultHighlightColor.textHighlightColorScheme,
+                        range: runRange
+                    )
+                    text.removeAttribute(.backgroundColor, range: runRange)
                 } else {
+                    text.removeAttribute(.textHighlightStyle, range: runRange)
+                    text.removeAttribute(.textHighlightColorScheme, range: runRange)
                     text.removeAttribute(.backgroundColor, range: runRange)
                 }
             }
         }
+    }
+
+    /// 设置或清除指定范围的原生五色荧光笔（TextKit 2 `.textHighlightStyle` + `.textHighlightColorScheme`）。
+    /// 自动跳过附件与显式列表前缀，且不修改 `.foregroundColor`，与自定义文字颜色正交共存。
+    public static func setHighlight(
+        _ color: YQHighlightColor?,
+        in text: NSMutableAttributedString,
+        range: NSRange
+    ) {
+        guard range.length > 0, range.location < text.length else { return }
+        let safe = NSRange(location: max(range.location, 0), length: min(range.length, text.length - max(range.location, 0)))
+        guard safe.length > 0 else { return }
+        text.enumerateAttributes(in: safe, options: []) { attributes, runRange, _ in
+            guard attributes[.attachment] == nil, attributes[YQTextAttribute.listMarker] == nil else { return }
+            if let color {
+                text.addAttribute(
+                    .textHighlightStyle,
+                    value: NSAttributedString.TextHighlightStyle.default,
+                    range: runRange
+                )
+                text.addAttribute(
+                    .textHighlightColorScheme,
+                    value: color.textHighlightColorScheme,
+                    range: runRange
+                )
+                // 清理旧版高亮遗留的固定背景色，交由 TextKit 2 原生渲染。
+                text.removeAttribute(.backgroundColor, range: runRange)
+            } else {
+                text.removeAttribute(.textHighlightStyle, range: runRange)
+                text.removeAttribute(.textHighlightColorScheme, range: runRange)
+                text.removeAttribute(.backgroundColor, range: runRange)
+            }
+        }
+    }
+
+    /// 从属性字典解析当前荧光笔配色；兼容旧文档中的 `.backgroundColor`。
+    public static func highlightColor(
+        in attributes: [NSAttributedString.Key: Any],
+        defaultColor: YQHighlightColor = .purple
+    ) -> YQHighlightColor? {
+        if attributes[.textHighlightStyle] != nil {
+            if let scheme = attributes[.textHighlightColorScheme] as? NSAttributedString.TextHighlightColorScheme {
+                return YQHighlightColor(textHighlightColorScheme: scheme, defaultColor: defaultColor) ?? defaultColor
+            }
+            return defaultColor
+        }
+        if attributes[.backgroundColor] != nil {
+            return defaultColor
+        }
+        return nil
+    }
+
+    /// 读取选区统一生效的荧光笔配色；跳过附件与显式列表前缀，若选区内存在未高亮或多种配色则返回 `nil`。
+    public static func highlightColor(
+        in text: NSAttributedString,
+        range: NSRange,
+        defaultColor: YQHighlightColor = .purple
+    ) -> YQHighlightColor? {
+        guard range.length > 0, range.location >= 0, range.location < text.length else { return nil }
+        let safe = NSRange(location: range.location, length: min(range.length, text.length - range.location))
+        var resolved: YQHighlightColor?
+        var hasContent = false
+        var consistent = true
+        text.enumerateAttributes(in: safe, options: []) { attributes, _, stop in
+            guard attributes[.attachment] == nil, attributes[YQTextAttribute.listMarker] == nil else { return }
+            hasContent = true
+            guard let color = highlightColor(in: attributes, defaultColor: defaultColor) else {
+                consistent = false
+                stop.pointee = true
+                return
+            }
+            if let existing = resolved, existing != color {
+                consistent = false
+                stop.pointee = true
+                return
+            }
+            resolved = color
+        }
+        return hasContent && consistent ? resolved : nil
+    }
+
+    /// 在属性字典（如 `typingAttributes`）上应用或清除原生五色荧光笔。
+    public static func applyingHighlight(
+        _ color: YQHighlightColor?,
+        to attributes: [NSAttributedString.Key: Any]
+    ) -> [NSAttributedString.Key: Any] {
+        var updated = attributes
+        updated.removeValue(forKey: .backgroundColor)
+        if let color {
+            updated[.textHighlightStyle] = NSAttributedString.TextHighlightStyle.default
+            updated[.textHighlightColorScheme] = color.textHighlightColorScheme
+        } else {
+            updated.removeValue(forKey: .textHighlightStyle)
+            updated.removeValue(forKey: .textHighlightColorScheme)
+        }
+        return updated
     }
 
     /// 从属性字典读取当前生效的行内强调；默认忽略清单勾选派生的删除线，避免污染 `typingAttributes`。
@@ -305,11 +413,7 @@ public enum YQParagraphEditing {
                 updated.removeValue(forKey: .strikethroughStyle)
             }
         case .highlight:
-            if enabled {
-                updated[.backgroundColor] = theme.highlightColor
-            } else {
-                updated.removeValue(forKey: .backgroundColor)
-            }
+            return applyingHighlight(enabled ? theme.defaultHighlightColor : nil, to: updated)
         }
         return updated
     }
@@ -361,7 +465,7 @@ public enum YQParagraphEditing {
         case .strikethrough:
             return ((attributes[.strikethroughStyle] as? Int) ?? 0) != 0
         case .highlight:
-            return attributes[.backgroundColor] != nil
+            return attributes[.textHighlightStyle] != nil || attributes[.backgroundColor] != nil
         }
     }
 }

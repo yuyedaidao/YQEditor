@@ -15,6 +15,11 @@
 "editor.emphasis.underline" = "Underline";
 "editor.emphasis.strikethrough" = "Strikethrough";
 "editor.emphasis.highlight" = "Highlight";
+"editor.highlight.purple" = "Purple";
+"editor.highlight.pink" = "Pink";
+"editor.highlight.orange" = "Orange";
+"editor.highlight.mint" = "Mint";
+"editor.highlight.blue" = "Blue";
 "editor.action.indent" = "Indent";
 "editor.action.outdent" = "Outdent";
 "editor.action.insertImage" = "Insert Image";

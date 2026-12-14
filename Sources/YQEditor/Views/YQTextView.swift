@@ -412,6 +412,14 @@ public final class YQTextView: UIView {
                 refreshToolbarState()
                 return
             }
+        case let .setHighlight(color):
+            if selection.length == 0 {
+                let updated = YQParagraphEditing.applyingHighlight(color, to: backingTextView.typingAttributes)
+                applyTypingAttributes(updated)
+                pendingTypingOverrideLocation = selection.location
+                refreshToolbarState()
+                return
+            }
         case let .setTextColor(color):
             if selection.length == 0 {
                 var updated = backingTextView.typingAttributes
@@ -447,6 +455,8 @@ public final class YQTextView: UIView {
                 session.setList(listKind, in: selection)
             case let .toggleEmphasis(emphasis):
                 session.toggleEmphasis(emphasis, in: selection)
+            case let .setHighlight(color):
+                session.setHighlight(color, in: selection)
             case let .setTextColor(color):
                 session.setTextColor(color, in: selection)
             case let .indent(delta):
@@ -551,11 +561,16 @@ public final class YQTextView: UIView {
         state.textStyle = style.textStyle
         state.listKind = style.listKind
         state.indentLevel = style.indentLevel
-        // 无选区时以 typingAttributes 作为唯一真相源，确保“先点粗体再打字”按钮立即高亮。
+        // 无选区时以 typingAttributes 作为唯一真相源，确保“先点格式再打字”按钮立即高亮。
         if selection.length > 0 {
             state.emphases = emphases(in: selection)
+            state.highlightColor = session.highlightColor(in: selection)
         } else {
             state.emphases = YQParagraphEditing.emphases(in: backingTextView.typingAttributes)
+            state.highlightColor = YQParagraphEditing.highlightColor(
+                in: backingTextView.typingAttributes,
+                defaultColor: theme.defaultHighlightColor
+            )
         }
         state.canUndo = activeUndoManager?.canUndo ?? false
         state.canRedo = activeUndoManager?.canRedo ?? false
@@ -687,8 +702,15 @@ public final class YQTextView: UIView {
                     {
                         attributes[.strikethroughStyle] = strike
                     }
-                    if let highlight = existing[.backgroundColor] {
-                        attributes[.backgroundColor] = highlight
+                    if let highlightStyle = existing[.textHighlightStyle] {
+                        attributes[.textHighlightStyle] = highlightStyle
+                        if let scheme = existing[.textHighlightColorScheme] {
+                            attributes[.textHighlightColorScheme] = scheme
+                        } else {
+                            attributes[.textHighlightColorScheme] = theme.defaultHighlightColor.textHighlightColorScheme
+                        }
+                    } else if let legacyBackground = existing[.backgroundColor] {
+                        attributes[.backgroundColor] = legacyBackground
                     }
                     if let color = existing[.foregroundColor] as? UIColor {
                         let isCheckedChecklist = style.listKind == .checklist && style.checklistState == .checked
@@ -774,6 +796,8 @@ public final class YQTextView: UIView {
             .foregroundColor,
             .underlineStyle,
             .strikethroughStyle,
+            .textHighlightStyle,
+            .textHighlightColorScheme,
             .backgroundColor,
         ]
         for key in keysToRestore {
@@ -1051,8 +1075,12 @@ public final class YQTextView: UIView {
             return
         }
 
-        let (descriptor, currentEmphases) = makeFormattingDescriptor()
-        panel.update(descriptor: descriptor, emphases: currentEmphases)
+        let (descriptor, currentEmphases, currentHighlightColor) = makeFormattingDescriptorWithHighlight()
+        panel.update(
+            descriptor: descriptor,
+            emphases: currentEmphases,
+            highlightColor: currentHighlightColor
+        )
     }
 
     /// 构造推给系统格式面板的描述符与强调集合（内部可见，便于单测直接断言面板选中态）。
@@ -1060,16 +1088,31 @@ public final class YQTextView: UIView {
         descriptor: UITextFormattingViewController.FormattingDescriptor,
         emphases: Set<YQParagraphEditing.Emphasis>
     ) {
+        let result = makeFormattingDescriptorWithHighlight()
+        return (result.descriptor, result.emphases)
+    }
+
+    private func makeFormattingDescriptorWithHighlight() -> (
+        descriptor: UITextFormattingViewController.FormattingDescriptor,
+        emphases: Set<YQParagraphEditing.Emphasis>,
+        highlightColor: YQHighlightColor?
+    ) {
         let selection = selectedRange
         var descriptor: UITextFormattingViewController.FormattingDescriptor
         let currentEmphases: Set<YQParagraphEditing.Emphasis>
+        let currentHighlightColor: YQHighlightColor?
         if selection.length > 0 {
             let safeSelection = clamp(selection)
             descriptor = UITextFormattingViewController.FormattingDescriptor(string: textStorage, range: safeSelection)
             currentEmphases = emphases(in: safeSelection)
+            currentHighlightColor = session.highlightColor(in: safeSelection)
         } else {
             descriptor = UITextFormattingViewController.FormattingDescriptor(attributes: backingTextView.typingAttributes)
             currentEmphases = YQParagraphEditing.emphases(in: backingTextView.typingAttributes)
+            currentHighlightColor = YQParagraphEditing.highlightColor(
+                in: backingTextView.typingAttributes,
+                defaultColor: theme.defaultHighlightColor
+            )
         }
         // 样式与列表状态来自自定义段落模型，直接传 `selection.location` 以准确识别文末空段与 0 字符空文档。
         let currentStyle = session.style(at: selection.location)
@@ -1084,7 +1127,12 @@ public final class YQTextView: UIView {
         case .none, .checklist:
             descriptor.textLists = []
         }
-        return (descriptor, currentEmphases)
+        if let currentHighlightColor {
+            descriptor.highlights = [currentHighlightColor.formattingHighlight]
+        } else {
+            descriptor.highlights = []
+        }
+        return (descriptor, currentEmphases, currentHighlightColor)
     }
 
     private var presentingController: UIViewController? {
@@ -1144,6 +1192,7 @@ public final class YQTextView: UIView {
         case let .setTextStyle(style): localization.name(for: style)
         case let .setList(kind): localization.name(for: kind)
         case let .toggleEmphasis(emphasis): localization.name(for: emphasis)
+        case .setHighlight: localization.highlight
         case .setTextColor: localization.format
         case let .indent(delta): delta >= 0 ? localization.indent : localization.outdent
         case .insertImage: localization.insertImage

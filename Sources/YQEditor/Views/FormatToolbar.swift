@@ -35,10 +35,15 @@ final class FormatToolbar: UIToolbar {
 
     /// 仅供模块内单测校验可见列表菜单的实时同步触发时机。
     var onListsMenuDidSync: ((YQParagraphStyle.ListKind) -> Void)?
+    /// 仅供模块内单测校验可见荧光笔菜单的实时同步触发时机。
+    var onHighlightMenuDidSync: ((YQHighlightColor?) -> Void)?
 
     private static let listsMenuIdentifier = UIMenu.Identifier("com.yq.editor.toolbar.lists")
     private static let listsNoneSectionIdentifier = UIMenu.Identifier("com.yq.editor.toolbar.lists.noneSection")
     private static let listsKindsSectionIdentifier = UIMenu.Identifier("com.yq.editor.toolbar.lists.kindsSection")
+    private static let highlightMenuIdentifier = UIMenu.Identifier("com.yq.editor.toolbar.highlight")
+    private static let highlightNoneSectionIdentifier = UIMenu.Identifier("com.yq.editor.toolbar.highlight.noneSection")
+    private static let highlightColorsSectionIdentifier = UIMenu.Identifier("com.yq.editor.toolbar.highlight.colorsSection")
 
     /// 仅供模块内单测校验去重后的实际按钮条目顺序。
     var displayedItems: [YQEditorToolbarItem] {
@@ -50,7 +55,6 @@ final class FormatToolbar: UIToolbar {
         .italic: .italic,
         .underline: .underline,
         .strikethrough: .strikethrough,
-        .highlight: .highlight,
     ]
 
     init(
@@ -154,6 +158,7 @@ final class FormatToolbar: UIToolbar {
 
     func update(state: YQEditorState) {
         let previousListKind = lastState.listKind
+        let previousHighlightColor = lastState.highlightColor
         lastState = state
         // 不用 `isSelected` 表选中态：iOS 26 会给工具条上的选中按钮铺一块实心色块，
         // 而参考图只是图标本身变金色，所以只改 tintColor。
@@ -165,10 +170,14 @@ final class FormatToolbar: UIToolbar {
         buttons[.checklist]?.tintColor = state.listKind == .checklist ? selectionTintColor : .label
         let usesMarker = state.listKind != .none && state.listKind != .checklist
         buttons[.lists]?.tintColor = usesMarker ? selectionTintColor : .label
+        buttons[.highlight]?.tintColor = state.highlightColor?.swatchColor ?? .label
         buttons[.undo]?.isEnabled = state.canUndo
         buttons[.redo]?.isEnabled = state.canRedo
         if previousListKind != state.listKind {
             syncVisibleListsMenu(for: state.listKind)
+        }
+        if previousHighlightColor != state.highlightColor {
+            syncVisibleHighlightMenu(for: state.highlightColor)
         }
     }
 
@@ -202,7 +211,11 @@ final class FormatToolbar: UIToolbar {
         case .redo:
             button.setImage(UIImage(systemName: "arrow.uturn.forward"), for: .normal)
             button.addAction(UIAction { [weak self] _ in self?.onCommand?(.redo) }, for: .touchUpInside)
-        case .bold, .italic, .underline, .strikethrough, .highlight:
+        case .highlight:
+            button.setImage(UIImage(systemName: "highlighter"), for: .normal)
+            button.menu = makeHighlightMenu()
+            button.showsMenuAsPrimaryAction = true
+        case .bold, .italic, .underline, .strikethrough:
             button.setImage(UIImage(systemName: Self.symbol(for: item)), for: .normal)
             guard let emphasis = Self.emphasisOf[item] else { return button }
             button.addAction(UIAction { [weak self] _ in self?.onCommand?(.toggleEmphasis(emphasis)) }, for: .touchUpInside)
@@ -313,6 +326,102 @@ final class FormatToolbar: UIToolbar {
                 identifier: Self.listsKindsSectionIdentifier,
                 options: .displayInline,
                 children: listActions
+            )
+        )
+        return sections
+    }
+
+    func makeHighlightMenu() -> UIMenu {
+        UIMenu(
+            title: "",
+            identifier: Self.highlightMenuIdentifier,
+            children: [
+                UIDeferredMenuElement.uncached { [weak self] completion in
+                    guard let self else {
+                        completion([])
+                        return
+                    }
+                    completion(self.makeHighlightMenuElements(for: self.lastState.highlightColor))
+                },
+            ]
+        )
+    }
+
+    /// 构建已求值的具体荧光笔五色菜单（与 `makeHighlightMenu()` 共享同一根标识符），
+    /// 供 `updateVisibleMenu` 在菜单展开期间零闪烁原位替换。
+    func makeResolvedHighlightMenu(for activeColor: YQHighlightColor?) -> UIMenu {
+        UIMenu(
+            title: "",
+            identifier: Self.highlightMenuIdentifier,
+            children: makeHighlightMenuElements(for: activeColor)
+        )
+    }
+
+    /// 当光标/选区荧光笔颜色变化时，原位刷新当前已展开在屏幕上的荧光笔菜单。
+    private func syncVisibleHighlightMenu(for activeColor: YQHighlightColor?) {
+        guard let highlightButton = buttons[.highlight] else { return }
+        highlightButton.contextMenuInteraction?.updateVisibleMenu { [weak self] currentMenu in
+            guard let self else { return currentMenu }
+            EditorLogger.editor.debug(
+                "实时刷新已展开荧光笔菜单（highlight=\(activeColor?.rawValue ?? "none", privacy: .public)）"
+            )
+            return self.makeResolvedHighlightMenu(for: activeColor)
+        }
+        onHighlightMenuDidSync?(activeColor)
+    }
+
+    private static func highlightActionIdentifier(for color: YQHighlightColor?) -> UIAction.Identifier {
+        UIAction.Identifier("com.yq.editor.toolbar.highlight.\(color?.rawValue ?? "none")")
+    }
+
+    private static func swatchImage(for color: YQHighlightColor) -> UIImage? {
+        let config = UIImage.SymbolConfiguration(pointSize: 12, weight: .regular)
+        return UIImage(systemName: "circle.fill", withConfiguration: config)?
+            .withTintColor(color.swatchColor, renderingMode: .alwaysOriginal)
+    }
+
+    /// 构建五色荧光笔菜单元素：
+    /// - 仅在当前已启用荧光笔时于顶部显示独立「无」分组与分隔线；
+    /// - 下方依次为 紫/粉/橙/薄荷/蓝 彩色圆点与动态选中对勾；点击已勾选颜色保持不变。
+    func makeHighlightMenuElements(for activeColor: YQHighlightColor?) -> [UIMenuElement] {
+        var sections: [UIMenuElement] = []
+        if activeColor != nil {
+            let clearAction = UIAction(
+                title: localization.noList,
+                identifier: Self.highlightActionIdentifier(for: nil),
+                state: .off
+            ) { [weak self] _ in
+                self?.onCommand?(.setHighlight(nil))
+            }
+            sections.append(
+                UIMenu(
+                    title: "",
+                    identifier: Self.highlightNoneSectionIdentifier,
+                    options: .displayInline,
+                    children: [clearAction]
+                )
+            )
+        }
+
+        let colorActions = YQHighlightColor.allCases.map { color in
+            UIAction(
+                title: localization.name(for: color),
+                image: Self.swatchImage(for: color),
+                identifier: Self.highlightActionIdentifier(for: color),
+                state: activeColor == color ? .on : .off
+            ) { [weak self] _ in
+                guard let self else { return }
+                // 点击已勾选的当前荧光笔颜色保持不变，清除请点击顶部「无」。
+                guard self.lastState.highlightColor != color else { return }
+                self.onCommand?(.setHighlight(color))
+            }
+        }
+        sections.append(
+            UIMenu(
+                title: "",
+                identifier: Self.highlightColorsSectionIdentifier,
+                options: .displayInline,
+                children: colorActions
             )
         )
         return sections

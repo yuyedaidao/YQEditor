@@ -109,6 +109,15 @@ public final class YQEditorSession: NSObject {
         YQParagraphEditing.hasEmphasis(emphasis, in: text, range: safeRange(range))
     }
 
+    /// 读取选区统一生效的荧光笔配色；未高亮或混合配色时返回 `nil`。
+    public func highlightColor(in range: NSRange) -> YQHighlightColor? {
+        YQParagraphEditing.highlightColor(
+            in: text,
+            range: safeRange(range),
+            defaultColor: theme.defaultHighlightColor
+        )
+    }
+
     // MARK: - 文档载入
 
     public func setDocument(_ attributedString: NSAttributedString) {
@@ -221,6 +230,13 @@ public final class YQEditorSession: NSObject {
     public func toggleEmphasis(_ emphasis: YQParagraphEditing.Emphasis, in range: NSRange) {
         performChange(in: range) { session in
             YQParagraphEditing.toggle(emphasis, in: session.text, range: session.safeRange(range), theme: session.theme)
+        }
+    }
+
+    /// 设置或清除选区的原生五色荧光笔高亮；与自定义文字颜色正交共存。
+    public func setHighlight(_ color: YQHighlightColor?, in range: NSRange) {
+        performChange(in: range) { session in
+            YQParagraphEditing.setHighlight(color, in: session.text, range: session.safeRange(range))
         }
     }
 

@@ -7,6 +7,8 @@ public struct YQEditorTheme: Sendable, Equatable {
     public var secondaryTextColor: UIColor
     public var tintColor: UIColor
     public var highlightColor: UIColor
+    /// 原生五色荧光笔的默认配色（与系统备忘录首色「紫色」一致）。
+    public var defaultHighlightColor: YQHighlightColor
     public var checklistUncheckedColor: UIColor
     public var listIndentPerLevel: CGFloat
     public var listMarkerGap: CGFloat
@@ -19,6 +21,7 @@ public struct YQEditorTheme: Sendable, Equatable {
         secondaryTextColor: UIColor = .secondaryLabel,
         tintColor: UIColor = .systemYellow,
         highlightColor: UIColor = UIColor.systemYellow.withAlphaComponent(0.35),
+        defaultHighlightColor: YQHighlightColor = .purple,
         checklistUncheckedColor: UIColor = .tertiaryLabel,
         listIndentPerLevel: CGFloat = 22,
         listMarkerGap: CGFloat = 24,
@@ -29,6 +32,7 @@ public struct YQEditorTheme: Sendable, Equatable {
         self.secondaryTextColor = secondaryTextColor
         self.tintColor = tintColor
         self.highlightColor = highlightColor
+        self.defaultHighlightColor = defaultHighlightColor
         self.checklistUncheckedColor = checklistUncheckedColor
         self.listIndentPerLevel = max(listIndentPerLevel, 0)
         self.listMarkerGap = max(listMarkerGap, 0)

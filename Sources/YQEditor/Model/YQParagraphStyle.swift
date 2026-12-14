@@ -70,6 +70,7 @@ public struct YQParagraphStyle: Hashable, Sendable {
 public enum YQEditorDocument {
     private static let rtfdKey = "rtfd"
     private static let stylesKey = "paragraphStyles"
+    private static let highlightsKey = "highlights"
     private static let versionKey = "version"
     private static let currentVersion = 1
 
@@ -165,11 +166,15 @@ public enum YQEditorDocument {
         let styles = YQParagraphEditing.paragraphRanges(in: exportable).map { paragraph in
             YQParagraphEditing.style(in: exportable, at: paragraph.location).encoded
         }
-        let payload: [String: Any] = [
+        let highlights = extractHighlightRuns(in: exportable)
+        var payload: [String: Any] = [
             versionKey: 1,
             rtfdKey: rtfd,
-            stylesKey: styles
+            stylesKey: styles,
         ]
+        if !highlights.isEmpty {
+            payload[highlightsKey] = highlights
+        }
         return try PropertyListSerialization.data(fromPropertyList: payload, format: .binary, options: 0)
     }
 
@@ -234,7 +239,42 @@ public enum YQEditorDocument {
             guard range.length > 0 else { continue }
             mutable.addAttribute(YQTextAttribute.paragraphStyle, value: encoded, range: range)
         }
+        if let highlightRuns = payload[highlightsKey] as? [[String: Any]] {
+            restoreHighlightRuns(highlightRuns, into: mutable)
+        }
         return mutable
+    }
+
+    /// 提取剥离前缀后的原生荧光笔区间（旁路持久化，避免系统 RTFD 编码器丢失 iOS 18 高亮属性）。
+    private static func extractHighlightRuns(in text: NSAttributedString) -> [[String: Any]] {
+        guard text.length > 0 else { return [] }
+        let full = NSRange(location: 0, length: text.length)
+        var runs: [[String: Any]] = []
+        text.enumerateAttributes(in: full, options: []) { attributes, range, _ in
+            guard attributes[.attachment] == nil,
+                  let color = YQParagraphEditing.highlightColor(in: attributes)
+            else { return }
+            runs.append([
+                "location": range.location,
+                "length": range.length,
+                "color": color.rawValue,
+            ])
+        }
+        return runs
+    }
+
+    private static func restoreHighlightRuns(_ runs: [[String: Any]], into mutable: NSMutableAttributedString) {
+        guard mutable.length > 0 else { return }
+        for item in runs {
+            guard let location = item["location"] as? Int,
+                  let length = item["length"] as? Int,
+                  let rawColor = item["color"] as? String,
+                  let color = YQHighlightColor(rawValue: rawColor),
+                  location >= 0, length > 0, location < mutable.length
+            else { continue }
+            let clamped = NSRange(location: location, length: min(length, mutable.length - location))
+            YQParagraphEditing.setHighlight(color, in: mutable, range: clamped)
+        }
     }
 
     /// 剥掉列表派生内容（勾选装饰与全部派生列表前缀）并按需物化图片附件，返回副本；

@@ -36,11 +36,16 @@ final class TextFormattingPanelTests: XCTestCase {
         XCTAssertNil(TextFormattingPanel.emphasisCommand(.italic, enabled: false, current: false))
     }
 
-    func testHighlightTogglesOnPresence() {
-        XCTAssertEqual(TextFormattingPanel.highlightCommand(active: false, target: .default), .toggleEmphasis(.highlight))
-        XCTAssertEqual(TextFormattingPanel.highlightCommand(active: true, target: nil), .toggleEmphasis(.highlight))
-        XCTAssertNil(TextFormattingPanel.highlightCommand(active: true, target: .mint))
-        XCTAssertNil(TextFormattingPanel.highlightCommand(active: false, target: nil))
+    func testHighlightMapsAllFiveColorsAndClearsOnNil() {
+        XCTAssertEqual(TextFormattingPanel.highlightCommand(current: nil, target: .default), .setHighlight(.purple))
+        XCTAssertEqual(TextFormattingPanel.highlightCommand(current: nil, target: .purple), .setHighlight(.purple))
+        XCTAssertEqual(TextFormattingPanel.highlightCommand(current: .purple, target: .pink), .setHighlight(.pink))
+        XCTAssertEqual(TextFormattingPanel.highlightCommand(current: .pink, target: .orange), .setHighlight(.orange))
+        XCTAssertEqual(TextFormattingPanel.highlightCommand(current: .orange, target: .mint), .setHighlight(.mint))
+        XCTAssertEqual(TextFormattingPanel.highlightCommand(current: .mint, target: .blue), .setHighlight(.blue))
+        XCTAssertEqual(TextFormattingPanel.highlightCommand(current: .blue, target: nil), .setHighlight(nil))
+        XCTAssertNil(TextFormattingPanel.highlightCommand(current: .mint, target: .mint), "已是薄荷色时不重复下发命令")
+        XCTAssertNil(TextFormattingPanel.highlightCommand(current: nil, target: nil))
     }
 
     func testChangeValuesTranslateToCommands() {

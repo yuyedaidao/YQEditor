@@ -22,6 +22,11 @@ public struct YQEditorLocalization: Sendable, Equatable {
     public var underline: String
     public var strikethrough: String
     public var highlight: String
+    public var highlightPurple: String
+    public var highlightPink: String
+    public var highlightOrange: String
+    public var highlightMint: String
+    public var highlightBlue: String
     public var indent: String
     public var outdent: String
     public var insertImage: String
@@ -47,6 +52,11 @@ public struct YQEditorLocalization: Sendable, Equatable {
         underline: String? = nil,
         strikethrough: String? = nil,
         highlight: String? = nil,
+        highlightPurple: String? = nil,
+        highlightPink: String? = nil,
+        highlightOrange: String? = nil,
+        highlightMint: String? = nil,
+        highlightBlue: String? = nil,
         indent: String? = nil,
         outdent: String? = nil,
         insertImage: String? = nil,
@@ -71,6 +81,11 @@ public struct YQEditorLocalization: Sendable, Equatable {
         self.underline = underline ?? Self.localized("editor.emphasis.underline", fallback: "下划线")
         self.strikethrough = strikethrough ?? Self.localized("editor.emphasis.strikethrough", fallback: "删除线")
         self.highlight = highlight ?? Self.localized("editor.emphasis.highlight", fallback: "高亮标记")
+        self.highlightPurple = highlightPurple ?? Self.localized("editor.highlight.purple", fallback: "紫色")
+        self.highlightPink = highlightPink ?? Self.localized("editor.highlight.pink", fallback: "粉色")
+        self.highlightOrange = highlightOrange ?? Self.localized("editor.highlight.orange", fallback: "橙色")
+        self.highlightMint = highlightMint ?? Self.localized("editor.highlight.mint", fallback: "薄荷色")
+        self.highlightBlue = highlightBlue ?? Self.localized("editor.highlight.blue", fallback: "蓝色")
         self.indent = indent ?? Self.localized("editor.action.indent", fallback: "缩进")
         self.outdent = outdent ?? Self.localized("editor.action.outdent", fallback: "减少缩进")
         self.insertImage = insertImage ?? Self.localized("editor.action.insertImage", fallback: "插入图片")
@@ -108,6 +123,11 @@ public struct YQEditorLocalization: Sendable, Equatable {
             underline: localized("editor.emphasis.underline", fallback: "下划线", bundle: bundle),
             strikethrough: localized("editor.emphasis.strikethrough", fallback: "删除线", bundle: bundle),
             highlight: localized("editor.emphasis.highlight", fallback: "高亮标记", bundle: bundle),
+            highlightPurple: localized("editor.highlight.purple", fallback: "紫色", bundle: bundle),
+            highlightPink: localized("editor.highlight.pink", fallback: "粉色", bundle: bundle),
+            highlightOrange: localized("editor.highlight.orange", fallback: "橙色", bundle: bundle),
+            highlightMint: localized("editor.highlight.mint", fallback: "薄荷色", bundle: bundle),
+            highlightBlue: localized("editor.highlight.blue", fallback: "蓝色", bundle: bundle),
             indent: localized("editor.action.indent", fallback: "缩进", bundle: bundle),
             outdent: localized("editor.action.outdent", fallback: "减少缩进", bundle: bundle),
             insertImage: localized("editor.action.insertImage", fallback: "插入图片", bundle: bundle),
@@ -162,6 +182,16 @@ public struct YQEditorLocalization: Sendable, Equatable {
         case .underline: underline
         case .strikethrough: strikethrough
         case .highlight: highlight
+        }
+    }
+
+    public func name(for highlightColor: YQHighlightColor) -> String {
+        switch highlightColor {
+        case .purple: highlightPurple
+        case .pink: highlightPink
+        case .orange: highlightOrange
+        case .mint: highlightMint
+        case .blue: highlightBlue
         }
     }
 

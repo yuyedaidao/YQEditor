@@ -15,6 +15,11 @@
 "editor.emphasis.underline" = "下划线";
 "editor.emphasis.strikethrough" = "删除线";
 "editor.emphasis.highlight" = "高亮标记";
+"editor.highlight.purple" = "紫色";
+"editor.highlight.pink" = "粉色";
+"editor.highlight.orange" = "橙色";
+"editor.highlight.mint" = "薄荷色";
+"editor.highlight.blue" = "蓝色";
 "editor.action.indent" = "缩进";
 "editor.action.outdent" = "减少缩进";
 "editor.action.insertImage" = "插入图片";

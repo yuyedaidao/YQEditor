@@ -17,12 +17,16 @@ final class TextFormattingPanel: NSObject, UITextFormattingViewController.Delega
 
     /// 光标处的强调状态，供 `bold(Bool)` 这类「目标态」变更判断是否需要真正翻转。
     private var emphases: Set<YQParagraphEditing.Emphasis> = []
+    /// 光标处当前的荧光笔配色，供 `.highlight(...)` 判断是否需要切换或清除。
+    private var highlightColor: YQHighlightColor?
+    private let defaultHighlightColor: YQHighlightColor
 
     init(
         theme: YQEditorTheme,
         contentSizeCategory: UIContentSizeCategory,
         localization: YQEditorLocalization = .system
     ) {
+        defaultHighlightColor = theme.defaultHighlightColor
         viewController = UITextFormattingViewController(
             configuration: Self.makeConfiguration(
                 theme: theme,
@@ -69,8 +73,13 @@ final class TextFormattingPanel: NSObject, UITextFormattingViewController.Delega
     }
 
     /// 推当前状态进面板；面板未呈现时不要调用。
-    func update(descriptor: UITextFormattingViewController.FormattingDescriptor, emphases: Set<YQParagraphEditing.Emphasis>) {
+    func update(
+        descriptor: UITextFormattingViewController.FormattingDescriptor,
+        emphases: Set<YQParagraphEditing.Emphasis>,
+        highlightColor: YQHighlightColor? = nil
+    ) {
         self.emphases = emphases
+        self.highlightColor = highlightColor
         viewController.formattingDescriptor = descriptor
     }
 
@@ -82,17 +91,19 @@ final class TextFormattingPanel: NSObject, UITextFormattingViewController.Delega
         localization: YQEditorLocalization
     ) -> UITextFormattingViewController.Configuration {
         typealias Component = UITextFormattingViewController.Component
+        // 紧凑三行排布：第 1 行样式条；第 2 行 B I U S + 荧光笔五色选择器（对齐备忘录）；
+        // 第 3 行列表 + 缩进 + 文字颜色（保留独立改字色能力）。
         let configuration = UITextFormattingViewController.Configuration(groups: [
             .init(components: [Component(componentKey: .formattingStyles, preferredSize: .regular)]),
             .init(components: [
-                Component(componentKey: .fontAttributes, preferredSize: .regular),
-                Component(componentKey: .textColor, preferredSize: .regular),
+                Component(componentKey: .fontAttributes, preferredSize: .large),
+                Component(componentKey: .highlightPicker, preferredSize: .small),
             ]),
             .init(components: [
                 Component(componentKey: .listStyles, preferredSize: .regular),
-                Component(componentKey: .textIndentation, preferredSize: .regular),
+                Component(componentKey: .textIndentation, preferredSize: .small),
+                Component(componentKey: .textColor, preferredSize: .mini),
             ]),
-            .init(components: [Component(componentKey: .highlight, preferredSize: .regular)]),
         ])
         configuration.formattingStyles = YQParagraphStyle.TextStyle.allCases.map { style in
             UITextFormattingViewController.FormattingStyle(
@@ -148,7 +159,11 @@ final class TextFormattingPanel: NSObject, UITextFormattingViewController.Delega
         case let .strikethrough(isOn):
             Self.emphasisCommand(.strikethrough, enabled: isOn, current: emphases.contains(.strikethrough))
         case let .highlight(highlight):
-            Self.highlightCommand(active: emphases.contains(.highlight), target: highlight)
+            Self.highlightCommand(
+                current: highlightColor,
+                target: highlight,
+                defaultColor: defaultHighlightColor
+            )
         case .undefined, .font, .fontSize, .increaseFontSize, .decreaseFontSize,
              .textAlignment, .lineHeightPointSize:
             // 字号与对齐由段落样式决定，不接受面板直接改。
@@ -184,9 +199,13 @@ extension TextFormattingPanel {
     }
 
     static func highlightCommand(
-        active: Bool,
-        target: UITextFormattingViewController.Highlight?
+        current: YQHighlightColor?,
+        target: UITextFormattingViewController.Highlight?,
+        defaultColor: YQHighlightColor = .purple
     ) -> YQEditorCommand? {
-        (target != nil) == active ? nil : .toggleEmphasis(.highlight)
+        let targetColor = target.flatMap {
+            YQHighlightColor(formattingHighlight: $0, defaultColor: defaultColor)
+        }
+        return targetColor == current ? nil : .setHighlight(targetColor)
     }
 }

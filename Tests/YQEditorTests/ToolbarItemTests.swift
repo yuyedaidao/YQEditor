@@ -158,6 +158,64 @@ final class ToolbarItemTests: XCTestCase {
         XCTAssertEqual(inactiveResolved.children.count, 1)
     }
 
+    func testHighlightMenuHidesNoneWhenInactiveAndShowsFiveColorsWithSwatches() throws {
+        let toolbar = FormatToolbar(items: [.highlight], localization: .bundled(languageCode: "zh-Hans"))
+        let sections = toolbar.makeHighlightMenuElements(for: nil)
+        XCTAssertEqual(sections.count, 1, "未启用荧光笔时不应显示顶部「无」分组")
+
+        let colorsMenu = try XCTUnwrap(sections.first as? UIMenu)
+        XCTAssertTrue(colorsMenu.options.contains(.displayInline))
+        let actions = colorsMenu.children.compactMap { $0 as? UIAction }
+        XCTAssertEqual(actions.map(\.title), ["紫色", "粉色", "橙色", "薄荷色", "蓝色"])
+        for action in actions {
+            XCTAssertNotNil(action.image, "\(action.title) 必须带有对应颜色圆点图标")
+            XCTAssertEqual(action.state, .off)
+        }
+
+        let english = YQEditorLocalization.bundled(languageCode: "en")
+        XCTAssertEqual(
+            YQHighlightColor.allCases.map(english.name(for:)),
+            ["Purple", "Pink", "Orange", "Mint", "Blue"]
+        )
+    }
+
+    func testHighlightMenuShowsTopNoneCheckmarkIdempotencyAndLiveSync() throws {
+        let toolbar = FormatToolbar(items: [.highlight], localization: .bundled(languageCode: "zh-Hans"))
+        var received: [YQEditorCommand] = []
+        var synced: [YQHighlightColor?] = []
+        toolbar.onCommand = { received.append($0) }
+        toolbar.onHighlightMenuDidSync = { synced.append($0) }
+
+        var state = YQEditorState()
+        state.highlightColor = .purple
+        toolbar.update(state: state)
+        toolbar.update(state: state)
+        XCTAssertEqual(synced, [.purple], "同荧光笔颜色重复刷新不应重复触发可见菜单同步")
+
+        let sections = toolbar.makeHighlightMenuElements(for: .purple)
+        XCTAssertEqual(sections.count, 2, "已启用荧光笔时应在顶部显示独立「无」分组")
+        let clearAction = try XCTUnwrap((sections[0] as? UIMenu)?.children.first as? UIAction)
+        XCTAssertEqual(clearAction.title, "无")
+        XCTAssertNil(clearAction.image)
+
+        let actions = try XCTUnwrap((sections[1] as? UIMenu)?.children.compactMap { $0 as? UIAction })
+        let purpleAction = try XCTUnwrap(actions.first { $0.title == "紫色" })
+        let mintAction = try XCTUnwrap(actions.first { $0.title == "薄荷色" })
+        XCTAssertEqual(purpleAction.state, .on)
+        XCTAssertEqual(mintAction.state, .off)
+
+        // 点击已勾选的紫色保持不变；点薄荷色切换；点「无」清除。
+        purpleAction.performWithSender(nil, target: nil)
+        XCTAssertTrue(received.isEmpty)
+        mintAction.performWithSender(nil, target: nil)
+        clearAction.performWithSender(nil, target: nil)
+        XCTAssertEqual(received, [.setHighlight(.mint), .setHighlight(nil)])
+
+        let deferredRoot = toolbar.makeHighlightMenu()
+        let resolved = toolbar.makeResolvedHighlightMenu(for: .purple)
+        XCTAssertEqual(deferredRoot.identifier, resolved.identifier)
+    }
+
     private func findButton(titled title: String, in root: UIView) -> UIButton? {
         if let button = root as? UIButton, button.title(for: .normal) == title {
             return button

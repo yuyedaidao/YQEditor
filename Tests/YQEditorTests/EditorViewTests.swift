@@ -1367,6 +1367,37 @@ final class EditorViewTests: XCTestCase {
         XCTAssertEqual(syncedKinds, [.bulleted, .none, .bulleted], "撤销恢复列表时菜单也必须实时同步")
     }
 
+    func testZeroLengthSetHighlightAppliesToTypedTextAndSyncsFormattingDescriptor() {
+        let (view, _) = makeView("")
+        view.perform(.setHighlight(.pink))
+        XCTAssertEqual(view.currentState.highlightColor, .pink)
+        XCTAssertTrue(view.currentState.emphases.contains(.highlight))
+        XCTAssertEqual(view.makeFormattingDescriptor().descriptor.highlights, [.pink])
+
+        // 预设粉色荧光笔后输入文字与中文 IME 提交均应保留粉色荧光笔。
+        view.textView.insertText("重点")
+        XCTAssertEqual(
+            view.textStorage.attribute(.textHighlightStyle, at: 0, effectiveRange: nil) as? NSAttributedString.TextHighlightStyle,
+            .default
+        )
+        XCTAssertEqual(
+            view.textStorage.attribute(.textHighlightColorScheme, at: 0, effectiveRange: nil) as? NSAttributedString.TextHighlightColorScheme,
+            .pink
+        )
+        XCTAssertEqual(view.currentState.highlightColor, .pink)
+
+        // 清除荧光笔后输入新字应恢复无荧光笔，且原字保持粉色。
+        view.perform(.setHighlight(nil))
+        XCTAssertNil(view.currentState.highlightColor)
+        XCTAssertEqual(view.makeFormattingDescriptor().descriptor.highlights, [])
+        view.textView.insertText("普通")
+        XCTAssertNil(view.textStorage.attribute(.textHighlightStyle, at: 2, effectiveRange: nil))
+        XCTAssertEqual(
+            view.textStorage.attribute(.textHighlightColorScheme, at: 0, effectiveRange: nil) as? NSAttributedString.TextHighlightColorScheme,
+            .pink
+        )
+    }
+
     private func imageAttachment(in view: YQTextView) -> ImageAttachment? {
         var result: ImageAttachment?
         view.textStorage.enumerateAttribute(

@@ -563,4 +563,61 @@ final class TextEditingSessionTests: XCTestCase {
             "RTFD 载入后必须精准重建所有列表前缀，不能重复叠加"
         )
     }
+
+    func testFiveColorHighlightAppliesNativeTextKit2AttributesAndCoexistsWithCustomTextColor() {
+        let session = makeSession("荧光笔效果")
+        session.setList(.bulleted, in: NSRange(location: 0, length: 5))
+        let full = NSRange(location: 0, length: session.text.length)
+
+        // 先设自定义文字颜色（仅作用于正文，跳过 "•\t"）。
+        session.setTextColor(.systemRed, in: full)
+        // 再套用紫色荧光笔。
+        session.setHighlight(.purple, in: full)
+
+        XCTAssertNil(session.attribute(.textHighlightStyle, at: 0), "列表前缀不得被荧光笔染色")
+        XCTAssertEqual(
+            session.attribute(.textHighlightStyle, at: 2) as? NSAttributedString.TextHighlightStyle,
+            .default
+        )
+        XCTAssertEqual(
+            session.attribute(.textHighlightColorScheme, at: 2) as? NSAttributedString.TextHighlightColorScheme,
+            .purple
+        )
+        XCTAssertNil(session.attribute(.backgroundColor, at: 2), "原生荧光笔不得再写死固定 backgroundColor")
+        XCTAssertEqual(session.highlightColor(in: full), .purple)
+        XCTAssertTrue(session.hasEmphasis(.highlight, in: full))
+        XCTAssertTrue(color(session.text, at: 2)?.isEqual(UIColor.systemRed) == true, "荧光笔不得抹除用户自定义文字颜色")
+
+        // 切换为薄荷色，再清除荧光笔：自定义文字颜色应全程无损保留。
+        session.setHighlight(.mint, in: full)
+        XCTAssertEqual(session.highlightColor(in: full), .mint)
+
+        session.setHighlight(nil, in: full)
+        XCTAssertNil(session.highlightColor(in: full))
+        XCTAssertFalse(session.hasEmphasis(.highlight, in: full))
+        XCTAssertTrue(color(session.text, at: 2)?.isEqual(UIColor.systemRed) == true, "取消荧光笔后自定义文字颜色必须无损保留")
+    }
+
+    func testRTFDRoundTripPreservesFiveColorHighlightAndCustomTextColor() throws {
+        let session = makeSession("紫粉橙绿蓝")
+        let colors = YQHighlightColor.allCases
+        for (index, highlightColor) in colors.enumerated() {
+            session.setHighlight(highlightColor, in: NSRange(location: index, length: 1))
+        }
+        session.setTextColor(.systemTeal, in: NSRange(location: 0, length: 1))
+
+        let data = try YQEditorDocument.data(from: session.text)
+        let restored = try YQEditorDocument.attributedString(from: data)
+        let reloaded = YQEditorSession()
+        reloaded.setDocument(restored)
+
+        for (index, expectedColor) in colors.enumerated() {
+            XCTAssertEqual(
+                reloaded.highlightColor(in: NSRange(location: index, length: 1)),
+                expectedColor,
+                "第 \(index) 字的 \(expectedColor) 荧光笔必须经 RTFD 往返无损还原"
+            )
+        }
+        XCTAssertTrue(color(reloaded.text, at: 0)?.isEqual(UIColor.systemTeal) == true, "RTFD 往返应同时保留自定义文字颜色")
+    }
 }
