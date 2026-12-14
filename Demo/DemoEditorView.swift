@@ -1,13 +1,13 @@
 import ImageIO
-import YQEditor
 import PhotosUI
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
+import YQEditor
 
 /// 单页编辑器 Demo：验证段落样式、强调、列表、清单、图片、撤销与中文输入。
 struct DemoEditorView: View {
-    @State private var text = DemoContent.sample
+    @State private var text = NSAttributedString()
     @StateObject private var controller = YQEditorController()
     @State private var pickerItem: PhotosPickerItem?
     @State private var isPickerPresented = false
@@ -72,7 +72,8 @@ struct DemoEditorView: View {
                     if let data = try? await item.loadTransferable(type: Data.self),
                        let source = await Task.detached(priority: .userInitiated, operation: {
                            Self.persistTemporaryImage(data: data)
-                       }).value {
+                       }).value
+                    {
                         controller.insertImage(source: source)
                     }
                     pickerItem = nil
@@ -85,7 +86,9 @@ struct DemoEditorView: View {
                 isPresented: Binding(
                     get: { viewedImage != nil },
                     set: { isPresented in
-                        if !isPresented { viewedImage = nil }
+                        if !isPresented {
+                            viewedImage = nil
+                        }
                     }
                 )
             ) {
@@ -104,7 +107,7 @@ struct DemoEditorView: View {
             let images = await Task.detached(priority: .userInitiated) {
                 [
                     Self.persistTemporaryImage(data: Self.makeLargeTestImageData(seed: 0)),
-                    Self.persistTemporaryImage(data: Self.makeLargeTestImageData(seed: 1))
+                    Self.persistTemporaryImage(data: Self.makeLargeTestImageData(seed: 1)),
                 ].compactMap { $0 }
             }.value
             for source in images {
@@ -133,20 +136,21 @@ struct DemoEditorView: View {
         let height = 3000
         guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
               let context = CGContext(
-                data: nil,
-                width: width,
-                height: height,
-                bitsPerComponent: 8,
-                bytesPerRow: 0,
-                space: colorSpace,
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-              ) else {
+                  data: nil,
+                  width: width,
+                  height: height,
+                  bitsPerComponent: 8,
+                  bytesPerRow: 0,
+                  space: colorSpace,
+                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              )
+        else {
             return Data()
         }
 
         let colors: [[CGFloat]] = [
             [0.0, 0.72, 0.72, 1.0],
-            [1.0, 0.58, 0.0, 1.0]
+            [1.0, 0.58, 0.0, 1.0],
         ]
         guard let fill = CGColor(
             colorSpace: colorSpace,
@@ -309,7 +313,7 @@ private enum DemoContent {
             ("列表与清单", .heading),
             ("试试格式菜单里的项目符号列表、短划线列表、编号列表与核对清单；回车延续，空项回车退出。", .body),
             ("图片", .heading),
-            ("点右上角或工具条的图片按钮插入照片，图片会按编辑区宽度等比显示，可从文本菜单删除。", .body)
+            ("点右上角或工具条的图片按钮插入照片，图片会按编辑区宽度等比显示，可从文本菜单删除。", .body),
         ]
         let result = NSMutableAttributedString()
         for (text, textStyle) in lines {
@@ -318,7 +322,7 @@ private enum DemoContent {
                 string: text + "\n",
                 attributes: [
                     .font: YQEditorTheme.notes.font(for: textStyle, contentSizeCategory: .large),
-                    .foregroundColor: YQEditorTheme.notes.textColor
+                    .foregroundColor: YQEditorTheme.notes.textColor,
                 ]
             )
             YQParagraphEditing.applyParagraphStyle(

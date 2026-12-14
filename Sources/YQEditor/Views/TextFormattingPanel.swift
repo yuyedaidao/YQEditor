@@ -3,12 +3,17 @@ import UIKit
 /// 系统格式面板：外观、分组、样式条全部交给 `UITextFormattingViewController`（iOS 18+）。
 /// 本类型只做三件事 —— 组装配置、把系统变更翻译成 `YQEditorCommand`、把编辑器状态推回面板。
 @MainActor
-final class TextFormattingPanel: NSObject, UITextFormattingViewController.Delegate {
+final class TextFormattingPanel: NSObject, UITextFormattingViewController.Delegate, UISheetPresentationControllerDelegate {
+    static let defaultHeight: CGFloat = 300
+
     var onCommand: ((YQEditorCommand) -> Void)?
-    /// 面板自行收起（关闭按钮 / 下滑）时回调，宿主据此恢复键盘。
+    /// 点击面板关闭按钮时回调，由宿主收起 Sheet 并恢复键盘。
     var onFinish: (() -> Void)?
+    /// 用户手势下拉收起 Sheet 完成后回调，由宿主还原键盘与底部避让留白。
+    var onDidDismiss: (() -> Void)?
 
     let viewController: UITextFormattingViewController
+    private(set) var presentedHeight: CGFloat = defaultHeight
 
     /// 光标处的强调状态，供 `bold(Bool)` 这类「目标态」变更判断是否需要真正翻转。
     private var emphases: Set<YQParagraphEditing.Emphasis> = []
@@ -31,13 +36,18 @@ final class TextFormattingPanel: NSObject, UITextFormattingViewController.Delega
         viewController.view.tintColor = theme.tintColor
     }
 
-    /// 贴底呈现：圆角卡片 + 无 grabber + 背景正文不压黑。
+    /// 贴底非模态呈现：圆角卡片 + 无 grabber + 背景正文可继续交互与滚动。
     /// 附带生命周期守卫，防止快速连点或在过渡动画期间重复 `present` 触发崩溃。
-    func present(from presenter: UIViewController, height: CGFloat = 300) {
+    func present(
+        from presenter: UIViewController,
+        height: CGFloat = defaultHeight,
+        completion: (() -> Void)? = nil
+    ) {
         guard viewController.presentingViewController == nil,
               !viewController.isBeingPresented,
               presenter.presentedViewController == nil,
               !presenter.isBeingDismissed else { return }
+        presentedHeight = height
         viewController.modalPresentationStyle = .pageSheet
         if let sheet = viewController.sheetPresentationController {
             let detent = UISheetPresentationController.Detent.custom(identifier: .init("formatPanel")) { _ in height }
@@ -45,8 +55,9 @@ final class TextFormattingPanel: NSObject, UITextFormattingViewController.Delega
             sheet.prefersGrabberVisible = false
             sheet.largestUndimmedDetentIdentifier = detent.identifier
             sheet.prefersEdgeAttachedInCompactHeight = true
+            sheet.delegate = self
         }
-        presenter.present(viewController, animated: true)
+        presenter.present(viewController, animated: true, completion: completion)
     }
 
     func updateTintColor(_ color: UIColor) {
@@ -67,7 +78,7 @@ final class TextFormattingPanel: NSObject, UITextFormattingViewController.Delega
 
     private static func makeConfiguration(
         theme: YQEditorTheme,
-        contentSizeCategory: UIContentSizeCategory,
+        contentSizeCategory _: UIContentSizeCategory,
         localization: YQEditorLocalization
     ) -> UITextFormattingViewController.Configuration {
         typealias Component = UITextFormattingViewController.Component
@@ -75,13 +86,13 @@ final class TextFormattingPanel: NSObject, UITextFormattingViewController.Delega
             .init(components: [Component(componentKey: .formattingStyles, preferredSize: .regular)]),
             .init(components: [
                 Component(componentKey: .fontAttributes, preferredSize: .regular),
-                Component(componentKey: .textColor, preferredSize: .regular)
+                Component(componentKey: .textColor, preferredSize: .regular),
             ]),
             .init(components: [
                 Component(componentKey: .listStyles, preferredSize: .regular),
-                Component(componentKey: .textIndentation, preferredSize: .regular)
+                Component(componentKey: .textIndentation, preferredSize: .regular),
             ]),
-            .init(components: [Component(componentKey: .highlight, preferredSize: .regular)])
+            .init(components: [Component(componentKey: .highlight, preferredSize: .regular)]),
         ])
         configuration.formattingStyles = YQParagraphStyle.TextStyle.allCases.map { style in
             UITextFormattingViewController.FormattingStyle(
@@ -90,7 +101,7 @@ final class TextFormattingPanel: NSObject, UITextFormattingViewController.Delega
                 attributes: [
                     // 只能是原始字体：系统面板会对它二次缩放，传 scaledFont 会崩。
                     .font: theme.unscaledFont(for: style),
-                    .foregroundColor: theme.textColor
+                    .foregroundColor: theme.textColor,
                 ]
             )
         }
@@ -100,39 +111,43 @@ final class TextFormattingPanel: NSObject, UITextFormattingViewController.Delega
     // MARK: - 系统变更 → 命令
 
     func textFormattingViewController(
-        _ viewController: UITextFormattingViewController,
+        _: UITextFormattingViewController,
         didChangeValue changeValue: UITextFormattingViewController.ChangeValue
     ) {
         guard let command = command(for: changeValue) else { return }
         onCommand?(command)
     }
 
-    func textFormattingDidFinish(_ viewController: UITextFormattingViewController) {
+    func textFormattingDidFinish(_: UITextFormattingViewController) {
         onFinish?()
+    }
+
+    func presentationControllerDidDismiss(_: UIPresentationController) {
+        onDidDismiss?()
     }
 
     /// 内部可见：`ChangeValue` 在测试里可构造，翻译逻辑必须能被直接断言。
     func command(for changeValue: UITextFormattingViewController.ChangeValue) -> YQEditorCommand? {
         switch changeValue {
-        case .formattingStyle(let key):
+        case let .formattingStyle(key):
             Self.command(forStyleKey: key)
-        case .textList(let list):
+        case let .textList(list):
             .setList(Self.listKind(for: list))
-        case .textColor(let color):
+        case let .textColor(color):
             .setTextColor(color)
         case .increaseIndentation:
             .indent(1)
         case .decreaseIndentation:
             .indent(-1)
-        case .bold(let isOn):
+        case let .bold(isOn):
             Self.emphasisCommand(.bold, enabled: isOn, current: emphases.contains(.bold))
-        case .italic(let isOn):
+        case let .italic(isOn):
             Self.emphasisCommand(.italic, enabled: isOn, current: emphases.contains(.italic))
-        case .underline(let isOn):
+        case let .underline(isOn):
             Self.emphasisCommand(.underline, enabled: isOn, current: emphases.contains(.underline))
-        case .strikethrough(let isOn):
+        case let .strikethrough(isOn):
             Self.emphasisCommand(.strikethrough, enabled: isOn, current: emphases.contains(.strikethrough))
-        case .highlight(let highlight):
+        case let .highlight(highlight):
             Self.highlightCommand(active: emphases.contains(.highlight), target: highlight)
         case .undefined, .font, .fontSize, .increaseFontSize, .decreaseFontSize,
              .textAlignment, .lineHeightPointSize:

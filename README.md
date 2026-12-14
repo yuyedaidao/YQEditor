@@ -107,7 +107,7 @@ session.toggleEmphasis(.highlight, in: NSRange(location: 0, length: 2))
 session.indent(delta: 1, in: NSRange(location: 0, length: 2))
 session.insertImage(image, at: NSRange(location: session.length, length: 0), maxWidth: 320)
 
-let view = YQEditorTextView(theme: .notes)
+let view = YQTextView(theme: .notes)
 view.setDocument(session.attributedText)
 ```
 
@@ -127,11 +127,11 @@ let restored = try YQEditorDocument.attributedString(from: data) // 读回来
 ```
 Package.swift                 SDK 的包定义（仓库根即包）
 Sources/YQEditor/
-  Public/                  YQEditorView、YQEditorCommand
+  Public/                  YQEditorView、YQEditorController、YQTextViewDelegate、YQEditorCommand、YQEditorLocalization
   Model/                   YQParagraphStyle、YQEditorTheme、YQParagraphEditing（纯函数）
   Core/                    YQEditorSession（编辑内核）
   Layout/                  附件、图片降采样
-  Views/                   YQEditorTextView、FormatToolbar、TextFormattingPanel
+  Views/                   YQTextView（UIView 组合封装）、FormatToolbar、TextFormattingPanel
 Tests/YQEditorTests/
 Demo/
   YQEditor.xcodeproj            Demo 工程（以本地包方式引用仓库根）

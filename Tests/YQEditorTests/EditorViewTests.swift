@@ -1,21 +1,22 @@
 import XCTest
 @testable import YQEditor
 
-/// 视图级回归：撤销、换文档、换主题、附件视图都只有经过 `YQEditorTextView` 才暴露。
+/// 视图级回归：撤销、换文档、换主题、附件视图都只有经过 `YQTextView` 才暴露。
 @MainActor
 final class EditorViewTests: XCTestCase {
-    private func makeView(_ string: String) -> (YQEditorTextView, UndoManager) {
+    private func makeView(_ string: String) -> (YQTextView, UndoManager) {
         let undoManager = UndoManager()
         // 每个命令单独成组才能逐条撤销；真实使用中命令分散在不同事件里。
         undoManager.groupsByEvent = false
-        let view = YQEditorTextView()
+        let view = YQTextView()
         view.frame = CGRect(x: 0, y: 0, width: 320, height: 480)
+        view.layoutIfNeeded()
         view.undoManagerOverride = undoManager
         view.setDocument(NSAttributedString(string: string))
         return (view, undoManager)
     }
 
-    private func style(_ view: YQEditorTextView, at index: Int) -> YQParagraphStyle {
+    private func style(_ view: YQTextView, at index: Int) -> YQParagraphStyle {
         YQParagraphEditing.style(in: view.textStorage, at: index)
     }
 
@@ -169,7 +170,7 @@ final class EditorViewTests: XCTestCase {
         let (view, undoManager, window) = makeHostedView("前文")
         defer { window.isHidden = true }
 
-        for _ in 0..<2 {
+        for _ in 0 ..< 2 {
             grouped(undoManager) {
                 view.insertImage(originalData: makeTestImageData(width: 4000, height: 3000))
             }
@@ -263,8 +264,8 @@ final class EditorViewTests: XCTestCase {
         let caret = view.textStorage.length
         view.textStorage.replaceCharacters(in: NSRange(location: caret, length: 0), with: "编辑")
         view.selectedRange = NSRange(location: caret + 2, length: 0)
-        view.delegateProxy.textViewDidChange(view)
-        view.delegateProxy.textViewDidChangeSelection(view)
+        view.textView.delegate?.textViewDidChange?(view.textView)
+        view.textView.delegate?.textViewDidChangeSelection?(view.textView)
 
         try await waitUntil(description: "普通编辑后图片视图必须自动恢复，不能等滚动") {
             attachments.allSatisfy {
@@ -309,13 +310,13 @@ final class EditorViewTests: XCTestCase {
 
         view.becomeFirstResponder()
         view.selectedRange = NSRange(location: view.textStorage.length, length: 0)
-        view.setMarkedText(
+        view.textView.setMarkedText(
             "nihao",
             selectedRange: NSRange(location: 5, length: 0)
         )
-        view.unmarkText()
-        view.delegateProxy.textViewDidChange(view)
-        view.delegateProxy.textViewDidChangeSelection(view)
+        view.textView.unmarkText()
+        view.textView.delegate?.textViewDidChange?(view.textView)
+        view.textView.delegate?.textViewDidChangeSelection?(view.textView)
 
         try await waitUntil(description: "输入法提交后图片必须持续可见") {
             attachments.allSatisfy {
@@ -387,7 +388,7 @@ final class EditorViewTests: XCTestCase {
             }
         )
         view.textStorage.replaceCharacters(in: range, with: "")
-        view.delegateProxy.textViewDidChange(view)
+        view.textView.delegate?.textViewDidChange?(view.textView)
 
         XCTAssertNil(overlay.superview, "删除附件后旧图片层必须移除")
         XCTAssertTrue(view.superview === container, "清理图片层不能误删编辑器视图")
@@ -475,7 +476,7 @@ final class EditorViewTests: XCTestCase {
 
         let maxOffset = max(view.contentSize.height - view.bounds.height, 0)
         XCTAssertGreaterThan(maxOffset, 0)
-        for step in 0..<40 {
+        for step in 0 ..< 40 {
             view.setContentOffset(
                 CGPoint(x: 0, y: step.isMultiple(of: 2) ? 0 : maxOffset),
                 animated: false
@@ -518,8 +519,8 @@ final class EditorViewTests: XCTestCase {
         }
 
         view.selectedRange = NSRange(location: view.textStorage.length, length: 0)
-        view.insertText("编辑")
-        view.delegateProxy.textViewDidChange(view)
+        view.textView.insertText("编辑")
+        view.textView.delegate?.textViewDidChange?(view.textView)
         try await waitUntil(description: "编辑后的图片必须立即恢复") {
             attachments.allSatisfy {
                 self.imageView(for: $0, in: view)?.layer.contents != nil
@@ -534,7 +535,7 @@ final class EditorViewTests: XCTestCase {
         let maxOffset = max(view.contentSize.height - view.bounds.height, 0)
         XCTAssertGreaterThan(maxOffset, 0)
 
-        for step in 0..<40 {
+        for step in 0 ..< 40 {
             view.setContentOffset(
                 CGPoint(x: 0, y: step.isMultiple(of: 2) ? 0 : maxOffset),
                 animated: false
@@ -549,7 +550,7 @@ final class EditorViewTests: XCTestCase {
             let attachment = attachments[index]
             let expectedView = stableViews[index]
             let expectedContents = stableContents[index]
-            let current = try XCTUnwrap(self.imageView(for: attachment, in: view))
+            let current = try XCTUnwrap(imageView(for: attachment, in: view))
             XCTAssertTrue(current === expectedView, "滚动时应继续复用同一图片视图")
             XCTAssertTrue(
                 (current.layer.contents as AnyObject?) === expectedContents,
@@ -562,7 +563,7 @@ final class EditorViewTests: XCTestCase {
         let (view, undoManager, window) = makeHostedView("前文\n后文")
         defer { window.isHidden = true }
 
-        for _ in 0..<2 {
+        for _ in 0 ..< 2 {
             grouped(undoManager) {
                 view.insertImage(originalData: makeTestImageData(width: 4000, height: 3000))
                 view.insertImage(originalData: makeTestImageData(width: 4000, height: 3000))
@@ -579,7 +580,7 @@ final class EditorViewTests: XCTestCase {
         let maxOffset = max(view.contentSize.height - view.bounds.height, 0)
         view.setContentOffset(CGPoint(x: 0, y: maxOffset), animated: false)
         view.layoutIfNeeded()
-        view.delegateProxy.scrollViewDidEndDecelerating(view)
+        view.textView.delegate?.scrollViewDidEndDecelerating?(view.textView)
 
         try await waitUntil(description: "滚动结束时，新进入视口的图片必须自动挂载并懒解码出缩略图") {
             guard let imageView = self.imageView(for: lastAttachment, in: view) else { return false }
@@ -631,7 +632,7 @@ final class EditorViewTests: XCTestCase {
         editorA.setDocument(NSAttributedString(string: "已清空"))
 
         XCTAssertNil(editorA.imageDisplayRegistry.existingView(for: attachmentA.content.id))
-        let survivingB = try XCTUnwrap(self.imageView(for: attachmentB, in: editorB))
+        let survivingB = try XCTUnwrap(imageView(for: attachmentB, in: editorB))
         XCTAssertNotNil(survivingB.superview, "清理编辑器 A 不得影响编辑器 B 中正常显示的图片")
         XCTAssertNotNil(survivingB.layer.contents)
     }
@@ -680,7 +681,7 @@ final class EditorViewTests: XCTestCase {
     }
 
     func testLocalIntersectingParagraphRangesMatchesFullScanOnLongDocument() {
-        let lines = (0..<500).map { "第 \($0) 段测试文本内容" }.joined(separator: "\n") + "\n"
+        let lines = (0 ..< 500).map { "第 \($0) 段测试文本内容" }.joined(separator: "\n") + "\n"
         let text = NSAttributedString(string: lines)
         let allParagraphs = YQParagraphEditing.paragraphRanges(in: text)
 
@@ -690,7 +691,7 @@ final class EditorViewTests: XCTestCase {
             NSRange(location: allParagraphs[120].location + 2, length: 30),
             NSRange(location: allParagraphs[499].location, length: allParagraphs[499].length),
             NSRange(location: text.length, length: 0),
-            NSRange(location: text.length, length: 5)
+            NSRange(location: text.length, length: 5),
         ]
 
         for probe in probes {
@@ -717,10 +718,10 @@ final class EditorViewTests: XCTestCase {
         view.perform(.toggleEmphasis(.bold))
         view.perform(.setTextColor(.systemBlue))
         XCTAssertFalse(undoManager.canUndo, "无选区预设输入格式不应产生空撤销记录")
-        XCTAssertTrue(YQParagraphEditing.emphases(in: view.typingAttributes).contains(.bold))
-        XCTAssertTrue((view.typingAttributes[.foregroundColor] as? UIColor)?.isEqual(UIColor.systemBlue) == true)
+        XCTAssertTrue(YQParagraphEditing.emphases(in: view.textView.typingAttributes).contains(.bold))
+        XCTAssertTrue((view.textView.typingAttributes[.foregroundColor] as? UIColor)?.isEqual(UIColor.systemBlue) == true)
 
-        view.insertText("加粗")
+        view.textView.insertText("加粗")
         XCTAssertTrue(YQParagraphEditing.hasEmphasis(.bold, in: view.textStorage, range: NSRange(location: 2, length: 2)))
         XCTAssertTrue(
             (view.textStorage.attribute(.foregroundColor, at: 2, effectiveRange: nil) as? UIColor)?
@@ -729,8 +730,8 @@ final class EditorViewTests: XCTestCase {
 
         // 光标移动到加粗文字之后，typingAttributes 应自动继承粗体。
         view.selectedRange = NSRange(location: 4, length: 0)
-        view.delegateProxy.textViewDidChangeSelection(view)
-        XCTAssertTrue(YQParagraphEditing.emphases(in: view.typingAttributes).contains(.bold))
+        view.textView.delegate?.textViewDidChangeSelection?(view.textView)
+        XCTAssertTrue(YQParagraphEditing.emphases(in: view.textView.typingAttributes).contains(.bold))
     }
 
     func testChecklistHitTestingRejectsTrailingBlankSpace() {
@@ -758,7 +759,11 @@ final class EditorViewTests: XCTestCase {
         view.selectedRange = NSRange(location: 2, length: 0)
         var allowed = true
         grouped(undoManager) {
-            allowed = view.delegateProxy.textView(view, shouldChangeTextIn: NSRange(location: 1, length: 1), replacementText: "")
+            allowed = view.textView.delegate?.textView?(
+                view.textView,
+                shouldChangeTextIn: NSRange(location: 1, length: 1),
+                replacementText: ""
+            ) ?? true
         }
         XCTAssertFalse(allowed, "清单前缀退格应由编辑器接管")
         XCTAssertEqual(view.textStorage.string, "买菜", "退格退出清单应保留正文文字")
@@ -774,7 +779,7 @@ final class EditorViewTests: XCTestCase {
         grouped(undoManager) { view.perform(.setList(.checklist)) }
 
         view.selectedRange = NSRange(location: 0, length: 0)
-        view.delegateProxy.textViewDidChangeSelection(view)
+        view.textView.delegate?.textViewDidChangeSelection?(view.textView)
         XCTAssertEqual(view.selectedRange, NSRange(location: 2, length: 0), "光标落到圆点前应自动矫正到正文起点")
     }
 
@@ -785,7 +790,11 @@ final class EditorViewTests: XCTestCase {
         grouped(undoManager) { view.perform(.toggleEmphasis(.bold)) }
         view.selectedRange = NSRange(location: view.textStorage.length, length: 0)
         grouped(undoManager) {
-            _ = view.delegateProxy.textView(view, shouldChangeTextIn: view.selectedRange, replacementText: "\n")
+            _ = view.textView.delegate?.textView?(
+                view.textView,
+                shouldChangeTextIn: view.selectedRange,
+                replacementText: "\n"
+            )
         }
 
         XCTAssertEqual(YQParagraphEditing.paragraphRanges(in: view.textStorage).count, 2)
@@ -805,49 +814,71 @@ final class EditorViewTests: XCTestCase {
         XCTAssertEqual(style(view, at: 0).listKind, .checklist)
     }
 
-    // MARK: - 阶段三：DelegateProxy 转发、YQEditorController 与本地化
+    // MARK: - 阶段三：YQTextView 组合封装、YQTextViewDelegate、YQEditorController 与本地化
 
-    func testExternalDelegateReceivesForwardedEventsWithoutBreakingSDK() {
-        final class SpyDelegate: NSObject, UITextViewDelegate {
-            var didChangeCount = 0
+    func testYQTextViewDelegateReceivesEventsWhileInternalTextViewDelegateStaysIntact() throws {
+        final class SpyDelegate: YQTextViewDelegate {
+            var didChangeDocumentCount = 0
             var didChangeSelectionCount = 0
             var didEndEditingCount = 0
             var willBeginDraggingCount = 0
+            var didChangeStateCount = 0
 
-            func textViewDidChange(_ textView: UITextView) { didChangeCount += 1 }
-            func textViewDidChangeSelection(_ textView: UITextView) { didChangeSelectionCount += 1 }
-            func textViewDidEndEditing(_ textView: UITextView) { didEndEditingCount += 1 }
-            func scrollViewWillBeginDragging(_ scrollView: UIScrollView) { willBeginDraggingCount += 1 }
+            func textView(_: YQTextView, didChangeDocument _: NSAttributedString) {
+                didChangeDocumentCount += 1
+            }
+
+            func textView(_: YQTextView, didChangeSelection _: NSRange) {
+                didChangeSelectionCount += 1
+            }
+
+            func textView(_: YQTextView, didChangeState _: YQEditorState) {
+                didChangeStateCount += 1
+            }
+
+            func textViewDidEndEditing(_: YQTextView) {
+                didEndEditingCount += 1
+            }
+
+            func textViewWillBeginDragging(_: YQTextView) {
+                willBeginDraggingCount += 1
+            }
         }
 
         let (view, undoManager) = makeView("条目")
+        // 组合模式下，底层 UITextView 必须始终持有非 nil 内部代理，永不被宿主覆盖。
+        let internalDelegate = try XCTUnwrap(view.textView.delegate, "底层 UITextView.delegate 绝不能为空")
+
         let spy = SpyDelegate()
         view.delegate = spy
+        XCTAssertTrue(view.delegate === spy)
+        XCTAssertTrue(view.textView.delegate === internalDelegate, "设置 YQTextViewDelegate 不得覆盖底层 UITextView.delegate")
 
-        XCTAssertTrue(view.delegate === spy, "对外读取 delegate 应返回宿主设置的代理")
-        XCTAssertTrue(
-            view.delegateProxy.responds(to: #selector(UIScrollViewDelegate.scrollViewWillBeginDragging(_:))),
-            "SDK 未实现的 UIScrollViewDelegate 方法应能通过 responds(to:) 暴露并转发"
-        )
-
-        // 验证 SDK 内部列表回车逻辑未被外部 delegate 破坏。
+        // 经由真实底层 UITextView.delegate 触发列表回车，验证 SDK 逻辑正常接管。
         grouped(undoManager) { view.perform(.setList(.bulleted)) }
         view.selectedRange = NSRange(location: 2, length: 0)
         grouped(undoManager) {
-            let allowed = view.delegateProxy.textView(view, shouldChangeTextIn: view.selectedRange, replacementText: "\n")
-            XCTAssertFalse(allowed, "列表回车仍应由 SDK 内部处理")
+            let allowed = internalDelegate.textView?(
+                view.textView,
+                shouldChangeTextIn: view.selectedRange,
+                replacementText: "\n"
+            )
+            XCTAssertEqual(allowed, false, "列表回车应由 SDK 内部代理完整拦截")
         }
         XCTAssertEqual(style(view, at: view.selectedRange.location).listKind, .bulleted)
 
-        // 验证通知类事件同步转发到宿主外部代理（此前设置 selectedRange 已正常触发过选区转发）。
+        // 验证编辑与滚动事件通过强类型 YQTextViewDelegate 正确派发。
+        let docCountBefore = spy.didChangeDocumentCount
         let selectionCountBefore = spy.didChangeSelectionCount
-        XCTAssertGreaterThan(selectionCountBefore, 0, "UIKit 触发的选区变化应已真实转发到外部代理")
-        view.delegateProxy.textViewDidChange(view)
-        view.delegateProxy.textViewDidChangeSelection(view)
-        view.delegateProxy.textViewDidEndEditing(view)
-        XCTAssertEqual(spy.didChangeCount, 1)
+        internalDelegate.textViewDidChange?(view.textView)
+        internalDelegate.textViewDidChangeSelection?(view.textView)
+        internalDelegate.textViewDidEndEditing?(view.textView)
+        internalDelegate.scrollViewWillBeginDragging?(view.textView)
+        XCTAssertEqual(spy.didChangeDocumentCount, docCountBefore + 1)
         XCTAssertEqual(spy.didChangeSelectionCount, selectionCountBefore + 1)
         XCTAssertEqual(spy.didEndEditingCount, 1)
+        XCTAssertEqual(spy.willBeginDraggingCount, 1)
+        XCTAssertGreaterThan(spy.didChangeStateCount, 0)
     }
 
     func testRichEditorControllerQueuesBeforeAttachAndSyncsState() throws {
@@ -881,7 +912,7 @@ final class EditorViewTests: XCTestCase {
 
     func testCustomLocalizationAppliesToEditorAndToolbar() {
         let custom = YQEditorLocalization(format: "Style", editorLabel: "Custom Notes Area")
-        let view = YQEditorTextView(theme: .notes, localization: custom)
+        let view = YQTextView(theme: .notes, localization: custom)
         XCTAssertEqual(view.accessibilityLabel, "Custom Notes Area")
 
         let english = YQEditorLocalization.bundled(languageCode: "en")
@@ -889,7 +920,413 @@ final class EditorViewTests: XCTestCase {
         XCTAssertEqual(view.accessibilityLabel, "Text Editor")
     }
 
-    private func imageAttachment(in view: YQEditorTextView) -> ImageAttachment? {
+    // MARK: - 备忘录对齐：文末空行、换行回落、中文 IME 与 0 字符空文档格式交互
+
+    func testTrailingEmptyLineSetTitleUpdatesStatePanelDescriptorAndAllowsUnboldingBeforeTyping() throws {
+        let (view, undoManager) = makeView("正文段落\n")
+        // 光标落到末尾空行（与 Demo 打开后默认聚焦末尾一致）。
+        view.selectedRange = NSRange(location: view.textStorage.length, length: 0)
+        view.textView.delegate?.textViewDidChangeSelection?(view.textView)
+
+        let initialPanel = view.makeFormattingDescriptor()
+        XCTAssertEqual(view.currentState.textStyle, .body)
+        XCTAssertEqual(initialPanel.descriptor.formattingStyleKey, YQParagraphStyle.TextStyle.body.rawValue)
+        XCTAssertFalse(initialPanel.emphases.contains(.bold))
+
+        // 在文末空行点「标题」：样式条应立即选中「标题」，且因标题自带半粗体，B 按钮同步高亮（对齐 iPhone 备忘录）。
+        grouped(undoManager) { view.perform(.setTextStyle(.title)) }
+        let titlePanel = view.makeFormattingDescriptor()
+        XCTAssertEqual(view.currentState.textStyle, .title, "文末空行切换标题后状态必须反映为标题，不能误读成上一段正文")
+        XCTAssertEqual(titlePanel.descriptor.formattingStyleKey, YQParagraphStyle.TextStyle.title.rawValue)
+        XCTAssertTrue(view.currentState.emphases.contains(.bold))
+        XCTAssertTrue(titlePanel.emphases.contains(.bold))
+        XCTAssertEqual(style(view, at: 0).textStyle, .body, "前一段正文样式不得被文末空行改动污染")
+
+        // 在标题下点 B 取消加粗，应变为同字号常规体标题，且输入文字保持非粗体标题。
+        view.perform(.toggleEmphasis(.bold))
+        let unboldedPanel = view.makeFormattingDescriptor()
+        XCTAssertEqual(view.currentState.textStyle, .title)
+        XCTAssertFalse(view.currentState.emphases.contains(.bold))
+        XCTAssertFalse(unboldedPanel.emphases.contains(.bold))
+        XCTAssertEqual(unboldedPanel.descriptor.formattingStyleKey, YQParagraphStyle.TextStyle.title.rawValue)
+
+        view.textView.insertText("细体标题")
+        let typedFont = try XCTUnwrap(view.textStorage.attribute(.font, at: 5, effectiveRange: nil) as? UIFont)
+        let expectedTitleFont = YQEditorTheme.notes.font(
+            for: .title,
+            contentSizeCategory: view.traitCollection.preferredContentSizeCategory
+        )
+        XCTAssertEqual(typedFont.pointSize, expectedTitleFont.pointSize, accuracy: 0.5)
+        XCTAssertFalse(typedFont.fontDescriptor.symbolicTraits.contains(.traitBold), "取消粗体后在标题行输入的文字应保持非粗体")
+        XCTAssertFalse(
+            YQParagraphEditing.emphases(in: view.textView.typingAttributes).contains(.bold),
+            "继续输入时 typingAttributes 不得把已取消的粗体重新加回来"
+        )
+
+        // 切回正文应恢复正文常规字重与面板选中态。
+        view.selectedRange = NSRange(location: 5, length: 0)
+        grouped(undoManager) { view.perform(.setTextStyle(.body)) }
+        let bodyPanel = view.makeFormattingDescriptor()
+        XCTAssertEqual(view.currentState.textStyle, .body)
+        XCTAssertEqual(bodyPanel.descriptor.formattingStyleKey, YQParagraphStyle.TextStyle.body.rawValue)
+        XCTAssertFalse(bodyPanel.emphases.contains(.bold))
+    }
+
+    func testTitleTypingAndReturnViaRealTextViewDelegateFallsBackToBodyWithoutStaleBold() throws {
+        let (view, undoManager) = makeView("正文段落\n")
+        view.selectedRange = NSRange(location: view.textStorage.length, length: 0)
+
+        // 1. 切换「标题」（默认半粗体）并逐字输入（复现真实键盘逐键输入）。
+        grouped(undoManager) { view.perform(.setTextStyle(.title)) }
+        for ch in ["a", "b", "c"] {
+            view.textView.insertText(ch)
+        }
+        XCTAssertEqual(view.currentState.textStyle, .title)
+        XCTAssertTrue(view.currentState.emphases.contains(.bold))
+        XCTAssertEqual(style(view, at: 5).textStyle, .title)
+        XCTAssertEqual(style(view, at: 7).textStyle, .title, "逐字输入后每个字符都必须保留标题段落属性")
+
+        // 2. 经由底层 UITextView 真实 delegate 按回车换行。
+        let internalDelegate = try XCTUnwrap(view.textView.delegate)
+        var allowed: Bool?
+        grouped(undoManager) {
+            if #available(iOS 26.0, *) {
+                allowed = internalDelegate.textView?(
+                    view.textView,
+                    shouldChangeTextInRanges: [NSValue(range: view.selectedRange)],
+                    replacementText: "\n"
+                )
+            } else {
+                allowed = internalDelegate.textView?(
+                    view.textView,
+                    shouldChangeTextIn: view.selectedRange,
+                    replacementText: "\n"
+                )
+            }
+        }
+        XCTAssertEqual(allowed, false, "标题行尾回车应由 SDK 接管并回落正文")
+
+        // 3. 验证格式面板与 typingAttributes 均彻底回落到 17pt 常规正文，绝不能残留标题粗体。
+        let expectedBodyFont = YQEditorTheme.notes.font(
+            for: .body,
+            contentSizeCategory: view.traitCollection.preferredContentSizeCategory
+        )
+        let afterReturnPanel = view.makeFormattingDescriptor()
+        XCTAssertEqual(view.currentState.textStyle, .body)
+        XCTAssertFalse(view.currentState.emphases.contains(.bold), "换行后新正文行绝不能残留加粗高亮")
+        XCTAssertEqual(afterReturnPanel.descriptor.formattingStyleKey, YQParagraphStyle.TextStyle.body.rawValue)
+        XCTAssertFalse(afterReturnPanel.emphases.contains(.bold))
+        let typingFont = try XCTUnwrap(view.textView.typingAttributes[.font] as? UIFont)
+        XCTAssertEqual(typingFont.pointSize, expectedBodyFont.pointSize, accuracy: 0.5)
+        XCTAssertFalse(typingFont.fontDescriptor.symbolicTraits.contains(.traitBold))
+
+        // 4. 继续输入新文字，验证真实落盘字体与样式均为常规正文。
+        let bodyInsertLocation = view.selectedRange.location
+        view.textView.insertText("新正文")
+        let bodyFont = try XCTUnwrap(
+            view.textStorage.attribute(.font, at: bodyInsertLocation, effectiveRange: nil) as? UIFont
+        )
+        XCTAssertEqual(bodyFont.pointSize, expectedBodyFont.pointSize, accuracy: 0.5, "换行后输入必须使用正文字号")
+        XCTAssertFalse(bodyFont.fontDescriptor.symbolicTraits.contains(.traitBold), "换行后输入不得沿用标题粗体")
+        XCTAssertEqual(style(view, at: bodyInsertLocation).textStyle, .body)
+    }
+
+    func testChineseIMECommitOnTrailingEmptyTitleLinePreservesTitleStyleAndFallsBackOnReturn() throws {
+        let (view, undoManager) = makeView("正文段落\n")
+        let titleStart = view.textStorage.length
+        view.selectedRange = NSRange(location: titleStart, length: 0)
+
+        grouped(undoManager) { view.perform(.setTextStyle(.title)) }
+        // 模拟中文拼音输入法组词与候选词提交。
+        view.textView.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0))
+        view.textView.insertText("你")
+
+        let expectedTitleFont = YQEditorTheme.notes.font(
+            for: .title,
+            contentSizeCategory: view.traitCollection.preferredContentSizeCategory
+        )
+        let committedFont = try XCTUnwrap(
+            view.textStorage.attribute(.font, at: titleStart, effectiveRange: nil) as? UIFont
+        )
+        XCTAssertEqual(committedFont.pointSize, expectedTitleFont.pointSize, accuracy: 0.5, "中文首字提交不得退化成 17pt 正文")
+        XCTAssertTrue(committedFont.fontDescriptor.symbolicTraits.contains(.traitBold))
+        XCTAssertEqual(style(view, at: titleStart).textStyle, .title, "中文首字提交不得丢失标题段落属性")
+
+        // 随后按回车换行，应准确回落到常规正文。
+        let internalDelegate = try XCTUnwrap(view.textView.delegate)
+        grouped(undoManager) {
+            _ = internalDelegate.textView?(
+                view.textView,
+                shouldChangeTextIn: view.selectedRange,
+                replacementText: "\n"
+            )
+        }
+        let bodyStart = view.selectedRange.location
+        XCTAssertEqual(view.currentState.textStyle, .body)
+        XCTAssertFalse(view.currentState.emphases.contains(.bold))
+
+        // 在新正文行再用中文 IME 提交，应稳定保持常规正文。
+        view.textView.setMarkedText("hao", selectedRange: NSRange(location: 3, length: 0))
+        view.textView.insertText("好")
+        let expectedBodyFont = YQEditorTheme.notes.font(
+            for: .body,
+            contentSizeCategory: view.traitCollection.preferredContentSizeCategory
+        )
+        let bodyCommittedFont = try XCTUnwrap(
+            view.textStorage.attribute(.font, at: bodyStart, effectiveRange: nil) as? UIFont
+        )
+        XCTAssertEqual(bodyCommittedFont.pointSize, expectedBodyFont.pointSize, accuracy: 0.5)
+        XCTAssertFalse(bodyCommittedFont.fontDescriptor.symbolicTraits.contains(.traitBold))
+        XCTAssertEqual(style(view, at: bodyStart).textStyle, .body)
+    }
+
+    func testEmptyLineUnboldOverrideSurvivesSelectionNotificationAtSameCaret() {
+        let (view, undoManager) = makeView("正文段落\n")
+        view.selectedRange = NSRange(location: view.textStorage.length, length: 0)
+
+        grouped(undoManager) { view.perform(.setTextStyle(.title)) }
+        view.perform(.toggleEmphasis(.bold))
+        XCTAssertFalse(YQParagraphEditing.emphases(in: view.textView.typingAttributes).contains(.bold))
+
+        // 模拟关闭格式面板恢复焦点时在同一光标位置重入 textViewDidChangeSelection。
+        view.textView.delegate?.textViewDidChangeSelection?(view.textView)
+        XCTAssertFalse(
+            YQParagraphEditing.emphases(in: view.textView.typingAttributes).contains(.bold),
+            "同光标位置重入选区通知不得冲掉用户在空行刚取消的加粗预设"
+        )
+        XCTAssertEqual(view.currentState.textStyle, .title)
+        XCTAssertFalse(view.currentState.emphases.contains(.bold))
+    }
+
+    func testEmptyDocumentPresetTextStyleListAndIndentAppliesToFirstTypedText() throws {
+        let (view, _) = makeView("")
+        XCTAssertEqual(view.textStorage.length, 0)
+
+        view.perform(.setTextStyle(.title))
+        view.perform(.setList(.bulleted))
+        view.perform(.indent(1))
+
+        let presetPanel = view.makeFormattingDescriptor()
+        XCTAssertEqual(view.textStorage.string, "•\t", "0 字符空文档点项目符号列表应立即插入可见黑点前缀")
+        XCTAssertEqual(view.selectedRange, NSRange(location: 2, length: 0), "光标应立即落在黑点与制表符之后")
+        XCTAssertEqual(view.currentState.textStyle, .title, "0 字符空文档预置标题应立即反映在状态中")
+        XCTAssertEqual(view.currentState.listKind, .bulleted, "0 字符空文档预置列表应立即反映在状态中")
+        XCTAssertEqual(view.currentState.indentLevel, 1, "0 字符空文档预置缩进应立即反映在状态中")
+        XCTAssertEqual(presetPanel.descriptor.formattingStyleKey, YQParagraphStyle.TextStyle.title.rawValue)
+        XCTAssertEqual(presetPanel.descriptor.textLists, [.disc])
+        XCTAssertTrue(presetPanel.emphases.contains(.bold))
+
+        // 输入首字后，预置段落样式与字号应真实落地到新文字上。
+        view.textView.insertText("首行")
+        XCTAssertEqual(view.textStorage.string, "•\t首行")
+        let firstStyle = style(view, at: 2)
+        XCTAssertEqual(firstStyle.textStyle, .title)
+        XCTAssertEqual(firstStyle.listKind, .bulleted)
+        XCTAssertEqual(firstStyle.indentLevel, 1)
+        let firstFont = try XCTUnwrap(view.textStorage.attribute(.font, at: 2, effectiveRange: nil) as? UIFont)
+        XCTAssertTrue(firstFont.fontDescriptor.symbolicTraits.contains(.traitBold))
+
+        // 清空全文回到 0 字符后，应重置回默认正文，不残留旧预置样式。
+        view.textStorage.deleteCharacters(in: NSRange(location: 0, length: view.textStorage.length))
+        view.selectedRange = NSRange(location: 0, length: 0)
+        view.textView.delegate?.textViewDidChange?(view.textView)
+        XCTAssertEqual(view.currentState.textStyle, .body)
+        XCTAssertEqual(view.currentState.listKind, .none)
+        XCTAssertEqual(view.currentState.indentLevel, 0)
+    }
+
+    // MARK: - 格式面板聚焦保持、底部防遮挡与自动纠错自愈
+
+    func testFormatPanelKeepsFirstResponderHidesKeyboardAndExpandsBottomInset() {
+        let longText = (1 ... 40).map { "第 \($0) 行测试长文段落内容" }.joined(separator: "\n")
+        let (view, _, window) = makeHostedView(longText)
+        defer { window.isHidden = true }
+
+        let baseBottomInset = view.contentInset.bottom
+        view.selectedRange = NSRange(location: view.textStorage.length, length: 0)
+        XCTAssertTrue(view.becomeFirstResponder())
+        XCTAssertTrue(view.isFirstResponder)
+        XCTAssertNil(view.textView.inputView)
+        XCTAssertNotNil(view.textView.inputAccessoryView)
+
+        // 弹出格式面板：编辑器保持第一响应者、隐藏键盘与工具条、底部避让扩展。
+        view.presentFormatPanel()
+        XCTAssertTrue(view.isFormatPanelActive)
+        XCTAssertTrue(view.isFirstResponder, "弹出格式面板期间编辑器绝不能失去聚焦，光标与选区必须保持可见")
+        XCTAssertNotNil(view.textView.inputView, "弹出格式面板期间应以零高 inputView 收起软键盘")
+        XCTAssertNil(view.textView.inputAccessoryView, "弹出格式面板期间应暂时隐藏 FormatToolbar")
+        XCTAssertGreaterThan(
+            view.contentInset.bottom,
+            baseBottomInset + 100,
+            "弹出格式面板后底部 contentInset 必须扩大，保证能滚到底部不遮挡正文"
+        )
+
+        // 关闭格式面板：恢复系统键盘、工具条与原始底部留白。
+        view.dismissFormatPanel()
+        XCTAssertFalse(view.isFormatPanelActive)
+        XCTAssertNil(view.textView.inputView, "关闭格式面板后必须恢复默认系统键盘")
+        XCTAssertNotNil(view.textView.inputAccessoryView, "关闭格式面板后必须恢复 FormatToolbar")
+        XCTAssertEqual(view.contentInset.bottom, baseBottomInset, accuracy: 0.5)
+    }
+
+    func testFormatPanelStaysOpenWhenMovingSelectionInEditorAndUpdatesDescriptor() {
+        let (view, undoManager, window) = makeHostedView("标题行\n正文行")
+        defer { window.isHidden = true }
+
+        view.selectedRange = NSRange(location: 0, length: 3)
+        grouped(undoManager) { view.perform(.setTextStyle(.title)) }
+        XCTAssertTrue(view.becomeFirstResponder())
+
+        view.presentFormatPanel()
+        XCTAssertTrue(view.isFormatPanelActive)
+        XCTAssertEqual(view.makeFormattingDescriptor().descriptor.formattingStyleKey, YQParagraphStyle.TextStyle.title.rawValue)
+
+        // 面板打开期间点击/移动光标到正文行，面板应保持打开并实时同步为正文。
+        view.selectedRange = NSRange(location: 4, length: 0)
+        view.textView.delegate?.textViewDidBeginEditing?(view.textView)
+        view.textView.delegate?.textViewDidChangeSelection?(view.textView)
+
+        XCTAssertTrue(view.isFormatPanelActive, "点击或移动正文光标时格式面板应保持打开，与 iPhone 备忘录一致")
+        XCTAssertEqual(view.makeFormattingDescriptor().descriptor.formattingStyleKey, YQParagraphStyle.TextStyle.body.rawValue)
+        XCTAssertFalse(view.makeFormattingDescriptor().emphases.contains(.bold))
+
+        view.dismissFormatPanel()
+    }
+
+    func testAutocorrectWordReplacementWithoutMarkedTextPreservesParagraphStyle() throws {
+        let (view, undoManager) = makeView("")
+        view.perform(.setTextStyle(.title))
+        view.textView.insertText("HelloTitle")
+        XCTAssertEqual(style(view, at: 0).textStyle, .title)
+
+        // 模拟 iOS 英文自动纠错：不经过 markedTextRange，整词替换为 "Hello title" 并剥离自定义段落样式键但保留 28pt 标题字体。
+        let titleFont = YQEditorTheme.notes.font(
+            for: .title,
+            contentSizeCategory: view.traitCollection.preferredContentSizeCategory
+        )
+        view.textStorage.replaceCharacters(
+            in: NSRange(location: 0, length: view.textStorage.length),
+            with: NSAttributedString(
+                string: "Hello title",
+                attributes: [
+                    .font: titleFont,
+                    .foregroundColor: YQEditorTheme.notes.textColor,
+                ]
+            )
+        )
+        view.selectedRange = NSRange(location: view.textStorage.length, length: 0)
+        view.textView.delegate?.textViewDidChange?(view.textView)
+
+        XCTAssertEqual(
+            style(view, at: 0).textStyle,
+            .title,
+            "系统自动纠错整词替换剥离自定义属性后，应根据字号与解析上下文自动恢复为标题样式"
+        )
+
+        // 紧接着按回车换行，新行应正确回落常规正文，且第一行仍保持标题。
+        let internalDelegate = try XCTUnwrap(view.textView.delegate)
+        grouped(undoManager) {
+            _ = internalDelegate.textView?(
+                view.textView,
+                shouldChangeTextIn: view.selectedRange,
+                replacementText: "\n"
+            )
+        }
+        XCTAssertEqual(style(view, at: 0).textStyle, .title)
+        XCTAssertEqual(view.currentState.textStyle, .body)
+        XCTAssertFalse(view.currentState.emphases.contains(.bold))
+    }
+
+    // MARK: - 显式列表前缀（空编辑器点列表 / 换行延续 / 双回车退出 / 光标保护）
+
+    func testEmptyEditorToggleBulletShowsMarkerMovesCaretAndDoubleReturnExitsCleanly() throws {
+        let (view, undoManager) = makeView("")
+        let internalDelegate = try XCTUnwrap(view.textView.delegate)
+
+        // 1. 空白编辑器点击项目符号列表：立刻出现黑点，光标后移到黑点之后。
+        grouped(undoManager) { view.perform(.setList(.bulleted)) }
+        XCTAssertEqual(view.textStorage.string, "•\t")
+        XCTAssertEqual(view.selectedRange, NSRange(location: 2, length: 0))
+        XCTAssertEqual(view.currentState.listKind, .bulleted)
+
+        // 2. 输入正文后第一次按回车：新行立刻出现黑点，光标在黑点后方。
+        view.textView.insertText("第一条")
+        XCTAssertEqual(view.textStorage.string, "•\t第一条")
+        grouped(undoManager) {
+            _ = internalDelegate.textView?(
+                view.textView,
+                shouldChangeTextIn: view.selectedRange,
+                replacementText: "\n"
+            )
+        }
+        XCTAssertEqual(view.textStorage.string, "•\t第一条\n•\t", "换行后新行必须立即显示黑点")
+        XCTAssertEqual(view.selectedRange, NSRange(location: view.textStorage.length, length: 0))
+        XCTAssertEqual(view.currentState.listKind, .bulleted)
+
+        // 3. 紧接着第二次按回车：清除新行黑点、彻底退出列表，光标回到行首最左且不残留空黑点行。
+        grouped(undoManager) {
+            _ = internalDelegate.textView?(
+                view.textView,
+                shouldChangeTextIn: view.selectedRange,
+                replacementText: "\n"
+            )
+        }
+        XCTAssertEqual(view.textStorage.string, "•\t第一条\n", "双回车后不得残留孤立黑点")
+        XCTAssertEqual(view.selectedRange, NSRange(location: view.textStorage.length, length: 0))
+        XCTAssertEqual(view.currentState.listKind, .none)
+    }
+
+    func testCaretInsideBulletedOrNumberedPrefixClampsToContentStartAndBackspaceExits() throws {
+        let (view, undoManager) = makeView("苹果")
+        let internalDelegate = try XCTUnwrap(view.textView.delegate)
+
+        grouped(undoManager) { view.perform(.setList(.numbered)) }
+        XCTAssertEqual(view.textStorage.string, "1.\t苹果")
+        XCTAssertEqual(view.selectedRange, NSRange(location: 3, length: 0))
+
+        // 把光标强行放进 "1.\t" 前缀内部（如位置 0 或 1），选区回调应自动夹紧到正文起点 3。
+        view.selectedRange = NSRange(location: 1, length: 0)
+        internalDelegate.textViewDidChangeSelection?(view.textView)
+        XCTAssertEqual(view.selectedRange, NSRange(location: 3, length: 0), "光标不可停留在编号前缀内部")
+
+        // 在前缀末尾按退格（系统会传 range=(2, 1) 删除 \t）：应原地退出编号列表并完整保留正文「苹果」。
+        grouped(undoManager) {
+            let shouldChange = internalDelegate.textView?(
+                view.textView,
+                shouldChangeTextIn: NSRange(location: 2, length: 1),
+                replacementText: ""
+            )
+            XCTAssertEqual(shouldChange, false)
+        }
+        XCTAssertEqual(view.textStorage.string, "苹果")
+        XCTAssertEqual(view.selectedRange, NSRange(location: 0, length: 0))
+        XCTAssertEqual(view.currentState.listKind, .none)
+    }
+
+    func testInlineEmphasisAndTextColorSkipExplicitListMarker() throws {
+        let (view, undoManager) = makeView("重要事项")
+        grouped(undoManager) { view.perform(.setList(.bulleted)) }
+        XCTAssertEqual(view.textStorage.string, "•\t重要事项")
+
+        // 全选整段（包含行首 "•\t"）加粗与染色，符号前缀本身不得被加粗或染成正文自定义色。
+        view.selectedRange = NSRange(location: 0, length: view.textStorage.length)
+        grouped(undoManager) {
+            view.perform(.toggleEmphasis(.bold))
+            view.perform(.setTextColor(.systemRed))
+        }
+
+        let markerFont = try XCTUnwrap(view.textStorage.attribute(.font, at: 0, effectiveRange: nil) as? UIFont)
+        let markerColor = try XCTUnwrap(view.textStorage.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor)
+        let bodyFont = try XCTUnwrap(view.textStorage.attribute(.font, at: 2, effectiveRange: nil) as? UIFont)
+        let bodyColor = try XCTUnwrap(view.textStorage.attribute(.foregroundColor, at: 2, effectiveRange: nil) as? UIColor)
+
+        XCTAssertFalse(markerFont.fontDescriptor.symbolicTraits.contains(.traitBold), "列表符号前缀不得被正文加粗污染")
+        XCTAssertTrue(markerColor.isEqual(YQEditorTheme.notes.textColor), "列表符号前缀应保持主题色")
+        XCTAssertTrue(bodyFont.fontDescriptor.symbolicTraits.contains(.traitBold))
+        XCTAssertTrue(bodyColor.isEqual(UIColor.systemRed))
+    }
+
+    private func imageAttachment(in view: YQTextView) -> ImageAttachment? {
         var result: ImageAttachment?
         view.textStorage.enumerateAttribute(
             .attachment,
@@ -903,7 +1340,7 @@ final class EditorViewTests: XCTestCase {
         return result
     }
 
-    private func imageAttachments(in view: YQEditorTextView) -> [ImageAttachment] {
+    private func imageAttachments(in view: YQTextView) -> [ImageAttachment] {
         var result: [ImageAttachment] = []
         view.textStorage.enumerateAttribute(
             .attachment,
@@ -918,7 +1355,7 @@ final class EditorViewTests: XCTestCase {
 
     private func makeHostedView(
         _ string: String
-    ) -> (YQEditorTextView, UndoManager, UIWindow) {
+    ) -> (YQTextView, UndoManager, UIWindow) {
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
         let controller = UIViewController()
         window.rootViewController = controller
@@ -945,35 +1382,35 @@ final class EditorViewTests: XCTestCase {
 
     private func imageView(
         for attachment: ImageAttachment,
-        in view: YQEditorTextView
+        in view: YQTextView
     ) -> ImageAttachmentView? {
         imageViews(in: view).first { $0.textAttachment === attachment && $0.superview != nil }
     }
 
     private func installOverlay(
         for attachment: ImageAttachment,
-        in view: YQEditorTextView,
+        in view: YQTextView,
         mount: Bool = true
     ) throws -> (NSTextAttachmentViewProvider, ImageAttachmentView) {
         let location = try textLocation(of: attachment, in: view)
         let provider = try XCTUnwrap(
             attachment.viewProvider(
-                for: view,
+                for: view.textView,
                 location: location,
-                textContainer: view.textContainer
+                textContainer: view.textView.textContainer
             )
         )
         let overlay = try XCTUnwrap(provider.view as? ImageAttachmentView)
         if mount, overlay.superview == nil {
             overlay.frame = attachment.displayBounds(fittingWidth: view.imageAvailableWidth)
-            view.addSubview(overlay)
+            view.textView.addSubview(overlay)
         }
         return (provider, overlay)
     }
 
     private func textLocation(
         of attachment: ImageAttachment,
-        in view: YQEditorTextView
+        in view: YQTextView
     ) throws -> any NSTextLocation {
         var attachmentIndex: Int?
         view.textStorage.enumerateAttribute(
@@ -986,7 +1423,7 @@ final class EditorViewTests: XCTestCase {
             stop.pointee = true
         }
         let index = try XCTUnwrap(attachmentIndex)
-        let layoutManager = try XCTUnwrap(view.textLayoutManager)
+        let layoutManager = try XCTUnwrap(view.textView.textLayoutManager)
         return try XCTUnwrap(
             layoutManager.location(layoutManager.documentRange.location, offsetBy: index)
         )
@@ -994,16 +1431,16 @@ final class EditorViewTests: XCTestCase {
 
     private func textKitBounds(
         for attachment: ImageAttachment,
-        in view: YQEditorTextView,
+        in view: YQTextView,
         width: CGFloat
     ) -> CGRect {
-        guard let location = view.textLayoutManager?.documentRange.location else {
+        guard let location = view.textView.textLayoutManager?.documentRange.location else {
             return attachment.displayBounds(fittingWidth: width)
         }
         return attachment.attachmentBounds(
             for: [:],
             location: location,
-            textContainer: view.textContainer,
+            textContainer: view.textView.textContainer,
             proposedLineFragment: CGRect(x: 0, y: 0, width: width, height: 0),
             position: .zero
         )

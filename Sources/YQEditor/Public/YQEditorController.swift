@@ -10,7 +10,7 @@ import UIKit
 public final class YQEditorController: ObservableObject {
     /// `YQEditorController` 操作错误。
     public enum Error: Swift.Error, LocalizedError, Sendable {
-        /// 控制器尚未绑定到任何 `YQEditorView` / `YQEditorTextView`。
+        /// 控制器尚未绑定到任何 `YQEditorView` / `YQTextView`。
         case editorNotAttached
 
         public var errorDescription: String? {
@@ -26,14 +26,16 @@ public final class YQEditorController: ObservableObject {
     /// 编辑区当前是否处于第一响应者（聚焦）状态。
     @Published public private(set) var isFocused = false
 
-    private weak var editorView: YQEditorTextView?
+    private weak var editorView: YQTextView?
     /// 视图尚未挂载前收到的操作会暂存于此，待 `attach(to:)` 后按 FIFO 顺序补发。
-    private var pendingActions: [(YQEditorTextView) -> Void] = []
+    private var pendingActions: [(YQTextView) -> Void] = []
 
     public init() {}
 
     /// 当前是否已绑定到编辑器视图。
-    public var isAttached: Bool { editorView != nil }
+    public var isAttached: Bool {
+        editorView != nil
+    }
 
     // MARK: - 编辑动作
 
@@ -79,7 +81,7 @@ public final class YQEditorController: ObservableObject {
 
     // MARK: - 视图绑定（内部与 UIKit 复用）
 
-    public func attach(to view: YQEditorTextView) {
+    public func attach(to view: YQTextView) {
         if let existing = editorView, existing !== view {
             detach(from: existing)
         }
@@ -102,7 +104,7 @@ public final class YQEditorController: ObservableObject {
         }
     }
 
-    public func detach(from view: YQEditorTextView) {
+    public func detach(from view: YQTextView) {
         guard editorView === view else { return }
         view.onStateChange = nil
         view.onFocusChange = nil
@@ -110,7 +112,7 @@ public final class YQEditorController: ObservableObject {
         isFocused = false
     }
 
-    private func enqueueOrExecute(_ action: @escaping (YQEditorTextView) -> Void) {
+    private func enqueueOrExecute(_ action: @escaping (YQTextView) -> Void) {
         if let editorView {
             action(editorView)
         } else {

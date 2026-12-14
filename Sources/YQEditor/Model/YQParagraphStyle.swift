@@ -6,6 +6,9 @@ public enum YQTextAttribute {
     public static let paragraphStyle = NSAttributedString.Key("com.yq.notes.paragraphStyle")
     /// 标记「这条删除线是勾选装饰加的」：取消勾选时只删带标记的删除线，不碰用户手写的。
     static let checklistStrike = NSAttributedString.Key("com.yq.notes.checklistStrike")
+    /// 标记「这段前缀是 SDK 自动生成的列表符号（如 `•\t` / `–\t` / `1.\t`）」：
+    /// 导出 RTFD 时剥离、行内强调跳过、光标禁止落入前缀内部。
+    static let listMarker = NSAttributedString.Key("com.yq.notes.listMarker")
 }
 
 /// 段落样式：文本样式与列表类型正交（列表内可保留文本样式）。
@@ -234,12 +237,12 @@ public enum YQEditorDocument {
         return mutable
     }
 
-    /// 剥掉清单派生内容（勾选装饰与行首圆点）并按需物化图片附件，返回副本；
+    /// 剥掉列表派生内容（勾选装饰与全部派生列表前缀）并按需物化图片附件，返回副本；
     /// 手写删除线与正文图片不受影响。
     private static func preparingExportableContent(_ attributedString: NSAttributedString) throws -> NSAttributedString {
         let mutable = NSMutableAttributedString(attributedString: attributedString)
         stripChecklistDecoration(in: mutable)
-        stripChecklistMarkers(in: mutable)
+        stripListMarkers(in: mutable)
         try materializeImageAttachmentsForExport(in: mutable)
         return mutable
     }
@@ -258,21 +261,14 @@ public enum YQEditorDocument {
         }
     }
 
-    /// 删除清单段落行首的圆点附件与紧随其后的制表符；从后往前处理，避免段落范围失效。
-    private static func stripChecklistMarkers(in mutable: NSMutableAttributedString) {
+    /// 删除列表段落行首的派生前缀（清单圆点附件 + 制表符，或带 `listMarker` 标记的文本前缀）；
+    /// 从后往前处理，避免段落范围失效。
+    private static func stripListMarkers(in mutable: NSMutableAttributedString) {
         for paragraph in YQParagraphEditing.paragraphRanges(in: mutable).reversed() {
             guard paragraph.length > 0 else { continue }
-            let style = YQParagraphEditing.style(in: mutable, at: paragraph.location)
-            guard style.listKind == .checklist else { continue }
-            guard mutable.attribute(.attachment, at: paragraph.location, effectiveRange: nil) is ChecklistAttachment
-            else { continue }
-
-            var length = 1
-            if paragraph.length > 1,
-               (mutable.string as NSString).character(at: paragraph.location + 1) == 0x09 {
-                length = 2
-            }
-            mutable.deleteCharacters(in: NSRange(location: paragraph.location, length: length))
+            let markerLength = YQParagraphEditing.listMarkerLength(in: mutable, paragraph: paragraph)
+            guard markerLength > 0 else { continue }
+            mutable.deleteCharacters(in: NSRange(location: paragraph.location, length: markerLength))
         }
     }
 }

@@ -39,27 +39,30 @@ final class TextEditingSessionTests: XCTestCase {
         let session = makeSession("条目")
         session.setList(.bulleted, in: NSRange(location: 0, length: 2))
         XCTAssertEqual(session.style(at: 0).listKind, .bulleted)
+        XCTAssertEqual(session.text.string, "•\t条目")
 
-        let caret = session.insertNewline(at: NSRange(location: 2, length: 0))
+        let caret = session.insertNewline(at: NSRange(location: session.text.length, length: 0))
         XCTAssertEqual(session.style(at: caret).listKind, .bulleted, "非空列表项换行后应延续列表")
+        XCTAssertEqual(session.text.string, "•\t条目\n•\t", "新行应立即显示显式项目符号前缀")
+        XCTAssertEqual(caret, session.text.length, "光标应直接落在项目符号与制表符之后")
 
         let exitCaret = session.insertNewline(at: NSRange(location: caret, length: 0))
         XCTAssertEqual(session.style(at: exitCaret).listKind, .none, "空列表项换行应退出列表")
+        XCTAssertEqual(session.text.string, "•\t条目\n", "空列表项退出后应彻底清除残留黑点且不多插空行")
+        XCTAssertEqual(exitCaret, session.text.length)
     }
 
-    func testNumberedListSharesOneTextList() {
+    func testNumberedListGeneratesSequentialExplicitPrefixes() {
         let session = makeSession("一\n二\n三")
         session.setList(.numbered, in: NSRange(location: 0, length: session.text.length))
 
-        func textList(at index: Int) -> NSTextList? {
-            (session.text.attribute(.paragraphStyle, at: index, effectiveRange: nil) as? NSParagraphStyle)?
-                .textLists.first
+        XCTAssertEqual(session.text.string, "1.\t一\n2.\t二\n3.\t三", "连续编号段落必须显式生成 1. 2. 3. 前缀")
+        let paragraphs = YQParagraphEditing.paragraphRanges(in: session.text)
+        XCTAssertEqual(paragraphs.count, 3)
+        for paragraph in paragraphs {
+            XCTAssertEqual(session.style(at: paragraph.location).listKind, .numbered)
+            XCTAssertEqual(YQParagraphEditing.listMarkerLength(in: session.text, paragraph: paragraph), 3)
         }
-        guard let first = textList(at: 0), let last = textList(at: 4) else {
-            return XCTFail("编号列表应写入 NSTextList")
-        }
-        XCTAssertTrue(first === last, "连续编号段落必须共享同一个 NSTextList 才能连续编号")
-        XCTAssertEqual(first.markerFormat, .decimal)
     }
 
     func testChecklistToggleAndDecoration() {
@@ -87,10 +90,14 @@ final class TextEditingSessionTests: XCTestCase {
         let session = makeSession("文字")
         let range = NSRange(location: 0, length: 2)
 
-        for _ in 0..<10 { session.indent(delta: 1, in: range) }
+        for _ in 0 ..< 10 {
+            session.indent(delta: 1, in: range)
+        }
         XCTAssertEqual(session.style(at: 0).indentLevel, YQParagraphStyle.maxIndentLevel)
 
-        for _ in 0..<10 { session.indent(delta: -1, in: range) }
+        for _ in 0 ..< 10 {
+            session.indent(delta: -1, in: range)
+        }
         XCTAssertEqual(session.style(at: 0).indentLevel, 0)
     }
 
@@ -199,7 +206,7 @@ final class TextEditingSessionTests: XCTestCase {
         text.addAttributes(
             [
                 YQTextAttribute.paragraphStyle: style.encoded,
-                .paragraphStyle: YQParagraphEditing.makeParagraphStyle(for: style, theme: .notes)
+                .paragraphStyle: YQParagraphEditing.makeParagraphStyle(for: style, theme: .notes),
             ],
             range: NSRange(location: 0, length: text.length)
         )
@@ -208,7 +215,9 @@ final class TextEditingSessionTests: XCTestCase {
         let restored = try YQEditorDocument.attributedString(from: data)
         var foundImage = false
         restored.enumerateAttribute(.attachment, in: NSRange(location: 0, length: restored.length)) { value, _, _ in
-            if value is ImageAttachment { foundImage = true }
+            if value is ImageAttachment {
+                foundImage = true
+            }
         }
         XCTAssertTrue(foundImage, "清单段落行首的正文图片不是圆点，导出时不能误删")
     }
@@ -255,7 +264,7 @@ final class TextEditingSessionTests: XCTestCase {
         let session = makeSession("彩色")
         session.setTextColor(.systemTeal, in: NSRange(location: 0, length: 2))
 
-        let restored = try YQEditorDocument.attributedString(from: try YQEditorDocument.data(from: session.text))
+        let restored = try YQEditorDocument.attributedString(from: YQEditorDocument.data(from: session.text))
         let reloaded = YQEditorSession()
         reloaded.setDocument(restored)
 
@@ -295,25 +304,26 @@ final class TextEditingSessionTests: XCTestCase {
 
     // MARK: - 阶段二：列表回车、标题回落、清单退出与容错
 
-    func testNumberedListNewlineSharesTextListAcrossConsecutiveLines() {
+    func testNumberedListNewlineGeneratesSequentialExplicitMarkersAcrossConsecutiveLines() {
         let session = makeSession("一")
         session.setList(.numbered, in: NSRange(location: 0, length: 1))
+        XCTAssertEqual(session.text.string, "1.\t一")
 
-        let secondCaret = session.insertNewline(at: NSRange(location: 1, length: 0))
-        session.text.insert(NSAttributedString(string: "二", attributes: session.text.attributes(at: secondCaret - 1, effectiveRange: nil)), at: secondCaret)
+        let secondCaret = session.insertNewline(at: NSRange(location: session.text.length, length: 0))
+        XCTAssertEqual(session.text.string, "1.\t一\n2.\t")
+        session.text.insert(
+            NSAttributedString(string: "二", attributes: session.text.attributes(at: secondCaret - 1, effectiveRange: nil)),
+            at: secondCaret
+        )
 
-        let thirdCaret = session.insertNewline(at: NSRange(location: secondCaret + 1, length: 0))
-        session.text.insert(NSAttributedString(string: "三", attributes: session.text.attributes(at: thirdCaret - 1, effectiveRange: nil)), at: thirdCaret)
+        let thirdCaret = session.insertNewline(at: NSRange(location: session.text.length, length: 0))
+        XCTAssertEqual(session.text.string, "1.\t一\n2.\t二\n3.\t")
+        session.text.insert(
+            NSAttributedString(string: "三", attributes: session.text.attributes(at: thirdCaret - 1, effectiveRange: nil)),
+            at: thirdCaret
+        )
 
-        func textList(at index: Int) -> NSTextList? {
-            (session.text.attribute(.paragraphStyle, at: index, effectiveRange: nil) as? NSParagraphStyle)?.textLists.first
-        }
-        guard let first = textList(at: 0),
-              let second = textList(at: secondCaret),
-              let third = textList(at: thirdCaret) else {
-            return XCTFail("连续回车生成的编号段落必须带有 NSTextList")
-        }
-        XCTAssertTrue(first === second && second === third, "编号列表连续回车必须共享同一个 NSTextList 才能连续编号 1. 2. 3.")
+        XCTAssertEqual(session.text.string, "1.\t一\n2.\t二\n3.\t三", "编号列表连续回车必须立即生成 1. 2. 3. 显式编号")
     }
 
     func testEmptyIndentedListItemOutdentsBeforeExitingOnNewline() {
@@ -438,5 +448,119 @@ final class TextEditingSessionTests: XCTestCase {
 
         session.setTextStyle(.title, in: NSRange(location: 0, length: 4))
         XCTAssertNotEqual(snapshot, session.attributedText, "快照必须是不可变副本")
+    }
+
+    func testSwitchingFromTitleToBodyResetsWeightToRegularWhileKeepingItalicAndUnderline() {
+        let session = makeSession("大标题")
+        let full = NSRange(location: 0, length: 3)
+        session.setTextStyle(.title, in: full)
+        session.toggleEmphasis(.italic, in: full)
+        session.toggleEmphasis(.underline, in: full)
+        XCTAssertTrue(session.hasEmphasis(.bold, in: full), "标题默认字重为半粗体")
+
+        session.setTextStyle(.body, in: full)
+        XCTAssertEqual(session.style(at: 0).textStyle, .body)
+        XCTAssertFalse(session.hasEmphasis(.bold, in: full), "从标题切回正文应恢复常规细体，不得残留粗体")
+        XCTAssertTrue(session.hasEmphasis(.italic, in: full), "切换样式时应保留斜体")
+        XCTAssertTrue(session.hasEmphasis(.underline, in: full), "切换样式时应保留下划线")
+    }
+
+    func testTogglingBoldOffOnTitleProducesNonBoldTitleFont() throws {
+        let session = makeSession("标题文字")
+        let full = NSRange(location: 0, length: 4)
+        session.setTextStyle(.title, in: full)
+        XCTAssertTrue(session.hasEmphasis(.bold, in: full))
+
+        session.toggleEmphasis(.bold, in: full)
+        XCTAssertFalse(session.hasEmphasis(.bold, in: full), "在标题下点击加粗应可将标题改为非粗体")
+        let font = try XCTUnwrap(session.attribute(.font, at: 0) as? UIFont)
+        XCTAssertGreaterThanOrEqual(font.pointSize, 27, "取消粗体后应保持标题字号")
+    }
+
+    func testNormalizeDoesNotOverwriteTrailingEmptyParagraphStyle() {
+        let session = makeSession("第一段\n")
+        session.setList(.checklist, in: NSRange(location: 0, length: 3))
+        XCTAssertEqual(session.style(at: session.length).listKind, .none)
+
+        session.normalize()
+        XCTAssertEqual(session.style(at: 0).listKind, .checklist)
+        XCTAssertEqual(session.style(at: session.length).listKind, .none, "normalize 不得把上一段样式污染到文末空段")
+    }
+
+    // MARK: - 显式列表前缀、层级编号与 RTFD 往返
+
+    func testEmptyDocumentSetBulletedDashedNumberedInsertsVisiblePrefixImmediately() {
+        let cases: [(YQParagraphStyle.ListKind, String)] = [
+            (.bulleted, "•\t"),
+            (.dashed, "–\t"),
+            (.numbered, "1.\t"),
+            (.checklist, "\u{FFFC}\t"),
+        ]
+        for (kind, expectedPrefix) in cases {
+            let session = makeSession("")
+            session.setList(kind, in: NSRange(location: 0, length: 0))
+            XCTAssertEqual(session.text.string, expectedPrefix, "空文档点 \(kind) 应立即渲染可见前缀")
+            XCTAssertEqual(session.style(at: 0).listKind, kind)
+            XCTAssertEqual(
+                YQParagraphEditing.listMarkerLength(in: session.text, paragraph: NSRange(location: 0, length: session.text.length)),
+                (expectedPrefix as NSString).length
+            )
+
+            // 再次点击同类列表应取消并恢复为空文档。
+            session.setList(kind, in: NSRange(location: session.text.length, length: 0))
+            XCTAssertEqual(session.text.string, "", "空列表项再次点击同类列表应彻底清空前缀")
+            XCTAssertEqual(session.style(at: 0).listKind, .none)
+        }
+    }
+
+    func testNumberedListHierarchicalRenumberingAcrossIndentLevelsAndDeletion() {
+        let session = makeSession("一\n子A\n子B\n二")
+        session.setList(.numbered, in: NSRange(location: 0, length: session.text.length))
+        XCTAssertEqual(session.text.string, "1.\t一\n2.\t子A\n3.\t子B\n4.\t二")
+
+        // 将第 2、3 段缩进一层：应自动按缩进层级独立重编号为 1.、2.，且第 4 段自动回落为 2.。
+        let paragraphs = YQParagraphEditing.paragraphRanges(in: session.text)
+        let subRange = NSUnionRange(paragraphs[1], paragraphs[2])
+        session.indent(delta: 1, in: subRange)
+        XCTAssertEqual(
+            session.text.string,
+            "1.\t一\n1.\t子A\n2.\t子B\n2.\t二",
+            "缩进子项应从 1. 独立编号，外层后续项应自动重排为 2."
+        )
+
+        // 对子项 B 退出列表（退格）：先退缩进一层（变成外层 2.），原第 4 段变成 3.。
+        let refreshed = YQParagraphEditing.paragraphRanges(in: session.text)
+        let caretAfterOutdent = session.handleListPrefixBackspace(in: NSRange(location: refreshed[2].location, length: 1))
+        XCTAssertEqual(session.text.string, "1.\t一\n1.\t子A\n2.\t子B\n3.\t二")
+        XCTAssertEqual(session.style(at: caretAfterOutdent).indentLevel, 0)
+
+        // 0 级缩进再次在前缀处退格：退出编号列表并保留正文「子B」，后段「二」自动从 1. 重新开始。
+        let refreshed2 = YQParagraphEditing.paragraphRanges(in: session.text)
+        let caretAfterExit = session.handleListPrefixBackspace(in: NSRange(location: refreshed2[2].location, length: 1))
+        XCTAssertEqual(session.text.string, "1.\t一\n1.\t子A\n子B\n1.\t二")
+        XCTAssertEqual(session.style(at: caretAfterExit).listKind, .none)
+    }
+
+    func testRTFDRoundTripStripsAndRebuildsExplicitListMarkersWithoutDuplication() throws {
+        let session = makeSession("项目一\n短横二\n编号三\n编号四")
+        let p0 = YQParagraphEditing.paragraphRanges(in: session.text)
+        session.setList(.bulleted, in: p0[0])
+        let p1 = YQParagraphEditing.paragraphRanges(in: session.text)
+        session.setList(.dashed, in: p1[1])
+        let p2 = YQParagraphEditing.paragraphRanges(in: session.text)
+        session.setList(.numbered, in: NSUnionRange(p2[2], p2[3]))
+        XCTAssertEqual(session.text.string, "•\t项目一\n–\t短横二\n1.\t编号三\n2.\t编号四")
+
+        let data = try YQEditorDocument.data(from: session.text)
+        let exported = try YQEditorDocument.attributedString(from: data)
+        XCTAssertEqual(exported.string, "项目一\n短横二\n编号三\n编号四", "RTFD 导出时必须剥离派生列表前缀")
+
+        let reloaded = YQEditorSession()
+        reloaded.setDocument(exported)
+        XCTAssertEqual(
+            reloaded.text.string,
+            "•\t项目一\n–\t短横二\n1.\t编号三\n2.\t编号四",
+            "RTFD 载入后必须精准重建所有列表前缀，不能重复叠加"
+        )
     }
 }

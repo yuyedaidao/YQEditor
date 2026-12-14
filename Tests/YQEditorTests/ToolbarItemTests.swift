@@ -24,13 +24,36 @@ final class ToolbarItemTests: XCTestCase {
     }
 
     func testEmptyToolbarItemsHidesInputAccessoryViewAndRestoresWhenNonEmpty() {
-        let view = YQEditorTextView()
-        XCTAssertNotNil(view.inputAccessoryView)
+        let view = YQTextView()
+        XCTAssertNotNil(view.textView.inputAccessoryView)
 
         view.toolbarItems = []
-        XCTAssertNil(view.inputAccessoryView, "toolbarItems 为空时应自动隐藏键盘工具条")
+        XCTAssertNil(view.textView.inputAccessoryView, "toolbarItems 为空时应自动隐藏键盘工具条")
 
         view.toolbarItems = [.bold, .italic]
-        XCTAssertNotNil(view.inputAccessoryView, "恢复非空 toolbarItems 后应重新挂载工具条")
+        XCTAssertNotNil(view.textView.inputAccessoryView, "恢复非空 toolbarItems 后应重新挂载工具条")
+    }
+
+    func testFormatButtonUsesSemibold17ptFont() throws {
+        let toolbar = FormatToolbar(items: [.format])
+        let root = try XCTUnwrap(toolbar.items?.first?.customView)
+        let formatButton = try XCTUnwrap(findButton(titled: toolbar.localization.format, in: root))
+        let font = try XCTUnwrap(formatButton.titleLabel?.font)
+        XCTAssertEqual(font.pointSize, 17, accuracy: 0.1)
+        let traits = font.fontDescriptor.object(forKey: .traits) as? [UIFontDescriptor.TraitKey: Any]
+        let weight = (traits?[.weight] as? CGFloat) ?? 0
+        XCTAssertGreaterThanOrEqual(weight, UIFont.Weight.semibold.rawValue - 0.01, "「格式」按钮应使用半粗体字重")
+    }
+
+    private func findButton(titled title: String, in root: UIView) -> UIButton? {
+        if let button = root as? UIButton, button.title(for: .normal) == title {
+            return button
+        }
+        for subview in root.subviews {
+            if let found = findButton(titled: title, in: subview) {
+                return found
+            }
+        }
+        return nil
     }
 }

@@ -20,7 +20,8 @@ enum ImageMetadata {
            let properties = CGImageSourceCopyPropertiesAtIndex(imageSource, 0, nil) as? [CFString: Any],
            let rawWidth = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue,
            let rawHeight = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue,
-           rawWidth > 0, rawHeight > 0 {
+           rawWidth > 0, rawHeight > 0
+        {
             let orientedSize = applyOrientation(
                 CGSize(width: rawWidth, height: rawHeight),
                 properties: properties
@@ -69,13 +70,15 @@ enum ImageMetadata {
                 return value.uint32Value
             }
             if let tiff = properties[kCGImagePropertyTIFFDictionary] as? [CFString: Any],
-               let value = tiff[kCGImagePropertyTIFFOrientation] as? NSNumber {
+               let value = tiff[kCGImagePropertyTIFFOrientation] as? NSNumber
+            {
                 return value.uint32Value
             }
             return nil
         }()
         guard let orientationValue,
-              let orientation = CGImagePropertyOrientation(rawValue: orientationValue) else {
+              let orientation = CGImagePropertyOrientation(rawValue: orientationValue)
+        else {
             return rawSize
         }
         switch orientation {
@@ -91,7 +94,8 @@ enum ImageMetadata {
         if let fileURL = source.fileURL,
            let ext = fileURL.pathExtension.isEmpty ? nil : fileURL.pathExtension,
            let utType = UTType(filenameExtension: ext),
-           utType.conforms(to: .image) {
+           utType.conforms(to: .image)
+        {
             return utType.identifier
         }
         if let data = try? source.loadOriginalData() {
@@ -106,21 +110,25 @@ enum ImageMetadata {
             return UTType.jpeg.identifier
         }
         if bytes.count >= 8,
-           bytes[0] == 0x89, bytes[1] == 0x50, bytes[2] == 0x4E, bytes[3] == 0x47 {
+           bytes[0] == 0x89, bytes[1] == 0x50, bytes[2] == 0x4E, bytes[3] == 0x47
+        {
             return UTType.png.identifier
         }
         if bytes.count >= 6,
-           bytes[0] == 0x47, bytes[1] == 0x49, bytes[2] == 0x46, bytes[3] == 0x38 {
+           bytes[0] == 0x47, bytes[1] == 0x49, bytes[2] == 0x46, bytes[3] == 0x38
+        {
             return UTType.gif.identifier
         }
         if bytes.count >= 12,
            bytes[0] == 0x52, bytes[1] == 0x49, bytes[2] == 0x46, bytes[3] == 0x46,
-           bytes[8] == 0x57, bytes[9] == 0x45, bytes[10] == 0x42, bytes[11] == 0x50 {
+           bytes[8] == 0x57, bytes[9] == 0x45, bytes[10] == 0x42, bytes[11] == 0x50
+        {
             return UTType.webP.identifier
         }
         if bytes.count >= 12,
-           bytes[4] == 0x66, bytes[5] == 0x74, bytes[6] == 0x79, bytes[7] == 0x70 {
-            let brand = String(bytes: bytes[8..<12], encoding: .ascii)
+           bytes[4] == 0x66, bytes[5] == 0x74, bytes[6] == 0x79, bytes[7] == 0x70
+        {
+            let brand = String(bytes: bytes[8 ..< 12], encoding: .ascii)
             if brand == "heic" || brand == "heix" || brand == "hevc" || brand == "hevx" {
                 return UTType.heic.identifier
             }
@@ -181,8 +189,8 @@ enum ImageDownsampler {
         from source: YQImageDataSource,
         maxPixelDimension: CGFloat
     ) -> ImageThumbnailBitmap? {
-        guard let imageSource = ImageMetadata.createCGImageSource(for: source) else { return nil }
-        guard let properties = CGImageSourceCopyPropertiesAtIndex(imageSource, 0, nil) as? [CFString: Any],
+        guard let imageSource = ImageMetadata.createCGImageSource(for: source),
+              let properties = CGImageSourceCopyPropertiesAtIndex(imageSource, 0, nil) as? [CFString: Any],
               let pixelWidth = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue,
               let pixelHeight = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue,
               pixelWidth > 0, pixelHeight > 0 else { return nil }
@@ -196,7 +204,7 @@ enum ImageDownsampler {
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceShouldCacheImmediately: true,
-            kCGImageSourceThumbnailMaxPixelSize: max(targetSize.width, targetSize.height)
+            kCGImageSourceThumbnailMaxPixelSize: max(targetSize.width, targetSize.height),
         ]
         guard let cgImage = CGImageSourceCreateThumbnailAtIndex(imageSource, 0, options as CFDictionary) else {
             return nil
@@ -233,7 +241,8 @@ final class ChecklistAttachment: NSTextAttachment {
         bounds = CGRect(x: 0, y: -3, width: 22, height: 22)
     }
 
-    required init?(coder: NSCoder) {
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) {
         fatalError("init(coder:) has not been implemented")
     }
 }
@@ -244,13 +253,19 @@ final class ChecklistAttachment: NSTextAttachment {
 /// 全部由所属编辑器的 `ImageAttachmentView` 闭环完成。
 final class ImageAttachment: NSTextAttachment {
     let content: YQImageContent
-    var source: YQImageDataSource { content.source }
-    var pixelSize: CGSize { content.pixelSize }
+    var source: YQImageDataSource {
+        content.source
+    }
+
+    var pixelSize: CGSize {
+        content.pixelSize
+    }
 
     /// 最近一次成功加载的显示图。未进入视口前为 `nil`。
     var thumbnail: UIImage? {
         content.latestImage
     }
+
     let thumbnailMaxPixelDimension: CGFloat
 
     init(
@@ -268,26 +283,29 @@ final class ImageAttachment: NSTextAttachment {
         bounds = CGRect(origin: .zero, size: content.pixelSize)
     }
 
-    required init?(coder: NSCoder) {
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) {
         fatalError("init(coder:) has not been implemented")
     }
 
-    override var usesTextAttachmentView: Bool { true }
+    override var usesTextAttachmentView: Bool {
+        true
+    }
 
     /// 阻止 TextKit 意外走光栅绘制路径在主线程解码原图。
     override func image(
-        forBounds imageBounds: CGRect,
-        textContainer: NSTextContainer?,
-        characterIndex charIndex: Int
+        forBounds _: CGRect,
+        textContainer _: NSTextContainer?,
+        characterIndex _: Int
     ) -> UIImage? {
         nil
     }
 
     override func image(
-        for bounds: CGRect,
-        attributes: [NSAttributedString.Key: Any] = [:],
-        location: any NSTextLocation,
-        textContainer: NSTextContainer?
+        for _: CGRect,
+        attributes _: [NSAttributedString.Key: Any] = [:],
+        location _: any NSTextLocation,
+        textContainer _: NSTextContainer?
     ) -> UIImage? {
         nil
     }
@@ -310,11 +328,11 @@ final class ImageAttachment: NSTextAttachment {
 
     /// 按 TextKit 2 的附件协议协商尺寸。图片宽度跟随行片段，纯计算无副作用。
     override func attachmentBounds(
-        for attributes: [NSAttributedString.Key: Any],
-        location: any NSTextLocation,
+        for _: [NSAttributedString.Key: Any],
+        location _: any NSTextLocation,
         textContainer: NSTextContainer?,
         proposedLineFragment: CGRect,
-        position: CGPoint
+        position _: CGPoint
     ) -> CGRect {
         let containerWidth: CGFloat
         if proposedLineFragment.width > 0 {
@@ -347,7 +365,7 @@ final class ImageAttachment: NSTextAttachment {
     }
 }
 
-/// 实例级图片显示视图注册表：归属于单个 `YQEditorTextView`，彻底避免多编辑器实例互相误删视图。
+/// 实例级图片显示视图注册表：归属于单个 `YQTextView`，彻底避免多编辑器实例互相误删视图。
 ///
 /// 在 provider 被 TextKit 临时重建时按 `content.id` 稳定复用同一个 `ImageAttachmentView`；
 /// 附件从当前文档移除时，由 `prune(keeping:)` 取消未完成的解码任务、摘除视图并释放引用。
@@ -436,10 +454,10 @@ private final class ImageAttachmentViewProvider: NSTextAttachmentViewProvider {
     }
 
     @MainActor
-    private static func enclosingEditor(from view: UIView?) -> YQEditorTextView? {
+    private static func enclosingEditor(from view: UIView?) -> YQTextView? {
         var cursor = view
         while let current = cursor {
-            if let editor = current as? YQEditorTextView {
+            if let editor = current as? YQTextView {
                 return editor
             }
             cursor = current.superview
@@ -479,7 +497,8 @@ final class ImageAttachmentView: UIView {
         }
     }
 
-    required init?(coder: NSCoder) {
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) {
         fatalError("init(coder:) has not been implemented")
     }
 
@@ -520,7 +539,8 @@ final class ImageAttachmentView: UIView {
     /// 不触发额外缩略图生成或原图解码；若尚未解码则按当前宽度发起懒加载。
     func refreshDisplayIfNeeded() {
         if let bitmap = content.latestBitmap,
-           (layer.contents as AnyObject?) !== (bitmap.cgImage as AnyObject) {
+           (layer.contents as AnyObject?) !== (bitmap.cgImage as AnyObject)
+        {
             layer.contents = bitmap.cgImage
         }
         requestThumbnailIfNeeded()

@@ -34,14 +34,16 @@ final class FormatToolbar: UIToolbar {
     private var lastState = YQEditorState()
 
     /// 仅供模块内单测校验去重后的实际按钮条目顺序。
-    var displayedItems: [YQEditorToolbarItem] { currentItems }
+    var displayedItems: [YQEditorToolbarItem] {
+        currentItems
+    }
 
     private static let emphasisOf: [YQEditorToolbarItem: YQParagraphEditing.Emphasis] = [
         .bold: .bold,
         .italic: .italic,
         .underline: .underline,
         .strikethrough: .strikethrough,
-        .highlight: .highlight
+        .highlight: .highlight,
     ]
 
     init(
@@ -68,7 +70,7 @@ final class FormatToolbar: UIToolbar {
             row.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor),
             row.topAnchor.constraint(equalTo: scrollView.frameLayoutGuide.topAnchor),
             row.bottomAnchor.constraint(equalTo: scrollView.frameLayoutGuide.bottomAnchor),
-            row.heightAnchor.constraint(equalTo: scrollView.frameLayoutGuide.heightAnchor)
+            row.heightAnchor.constraint(equalTo: scrollView.frameLayoutGuide.heightAnchor),
         ])
         // 条目少时铺满一屏，多时被后面每条的最小宽度顶开 → 横向滚动。
         let fill = row.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor)
@@ -91,7 +93,8 @@ final class FormatToolbar: UIToolbar {
         sizeToFit()
     }
 
-    required init?(coder: NSCoder) {
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) {
         fatalError("init(coder:) has not been implemented")
     }
 
@@ -166,6 +169,7 @@ final class FormatToolbar: UIToolbar {
         case .format:
             button.setTitle(localization.format, for: .normal)
             button.setTitleColor(.label, for: .normal)
+            button.titleLabel?.font = .systemFont(ofSize: 17, weight: .semibold)
             button.addTarget(self, action: #selector(handleShowFormatPanel), for: .touchUpInside)
         case .lists:
             button.setImage(UIImage(systemName: "list.bullet"), for: .normal)
@@ -211,15 +215,20 @@ final class FormatToolbar: UIToolbar {
             (.bulleted, localization.bulleted),
             (.dashed, localization.dashed),
             (.numbered, localization.numbered),
-            (.none, localization.noList)
+            (.none, localization.noList),
         ]
         return UIMenu(children: kinds.map { kind, title in
             UIAction(title: title) { [weak self] _ in self?.onCommand?(.setList(kind)) }
         })
     }
 
-    @objc private func handleShowFormatPanel() { onShowFormatPanel?() }
-    @objc private func handleChecklist() { onCommand?(.setList(.checklist)) }
+    @objc private func handleShowFormatPanel() {
+        onShowFormatPanel?()
+    }
+
+    @objc private func handleChecklist() {
+        onCommand?(.setList(.checklist))
+    }
 }
 
 /// customView 的宽度只能靠 `intrinsicContentSize` 报给工具条。
@@ -245,7 +254,7 @@ private final class ToolbarContainer: UIView {
             blur.leadingAnchor.constraint(equalTo: leadingAnchor),
             blur.trailingAnchor.constraint(equalTo: trailingAnchor),
             blur.topAnchor.constraint(equalTo: topAnchor),
-            blur.bottomAnchor.constraint(equalTo: bottomAnchor)
+            blur.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
         legacyBackdropView = blur
     }

@@ -63,16 +63,44 @@ public enum YQParagraphEditing {
 
     /// 计算清单段落行首前缀（圆点 + 可选制表符）占用的 UTF-16 长度；非清单或无圆点时返回 0。
     public static func checklistMarkerLength(in text: NSAttributedString, paragraph: NSRange) -> Int {
-        guard paragraph.length > 0, paragraph.location < text.length else { return 0 }
-        guard text.attribute(.attachment, at: paragraph.location, effectiveRange: nil) is ChecklistAttachment else {
+        guard paragraph.length > 0, paragraph.location < text.length, text.attribute(.attachment, at: paragraph.location, effectiveRange: nil) is ChecklistAttachment else {
             return 0
         }
         if paragraph.length > 1,
            paragraph.location + 1 < text.length,
-           (text.string as NSString).character(at: paragraph.location + 1) == 0x09 {
+           (text.string as NSString).character(at: paragraph.location + 1) == 0x09
+        {
             return 2
         }
         return 1
+    }
+
+    /// 统一计算任意列表段落行首派生前缀占用的 UTF-16 长度（涵盖核对清单附件前缀与 `•\t` / `–\t` / `1.\t` 文本前缀）。
+    public static func listMarkerLength(in text: NSAttributedString, paragraph: NSRange) -> Int {
+        guard paragraph.length > 0, paragraph.location < text.length else { return 0 }
+        let checklistLength = checklistMarkerLength(in: text, paragraph: paragraph)
+        if checklistLength > 0 {
+            return checklistLength
+        }
+        var effectiveRange = NSRange(location: NSNotFound, length: 0)
+        guard text.attribute(YQTextAttribute.listMarker, at: paragraph.location, effectiveRange: &effectiveRange) != nil else {
+            return 0
+        }
+        let clipped = NSIntersectionRange(effectiveRange, paragraph)
+        guard clipped.location == paragraph.location, clipped.length > 0 else { return 0 }
+        let string = text.string as NSString
+        var length = clipped.length
+        // 严禁把段尾换行符计入前缀长度。
+        while length > 0, string.character(at: paragraph.location + length - 1) == 0x0A {
+            length -= 1
+        }
+        // 文本列表前缀始终在首个制表符（\t）处结束，防止外部拷贝属性误把正文吞入前缀。
+        for offset in 0 ..< length {
+            if string.character(at: paragraph.location + offset) == 0x09 {
+                return offset + 1
+            }
+        }
+        return length
     }
 
     /// 段落样式以「段落起点」为准：段尾换行承载的是下一段（空段）的样式。
@@ -131,42 +159,38 @@ public enum YQParagraphEditing {
         let font = theme.font(for: textStyle, contentSizeCategory: contentSizeCategory)
         text.enumerateAttributes(in: range, options: []) { attributes, runRange, _ in
             guard attributes[.attachment] == nil else { return }
+            if attributes[YQTextAttribute.listMarker] != nil {
+                // 列表前缀跟随段落样式与 Dynamic Type 缩放，但不携带行内斜体 trait。
+                text.addAttribute(.font, value: font, range: runRange)
+                return
+            }
             var newFont = font
-            if let existing = attributes[.font] as? UIFont {
-                let traits = existing.fontDescriptor.symbolicTraits.intersection([.traitBold, .traitItalic])
-                if !traits.isEmpty,
-                   let descriptor = font.fontDescriptor.withSymbolicTraits(traits) {
-                    newFont = UIFont(descriptor: descriptor, size: font.pointSize)
-                }
+            // 切换段落样式时一律采用目标样式的默认字重（如标题→正文恢复常规体、正文→标题变为半粗体），
+            // 仅保留斜体 trait；下划线/删除线/高亮/文字颜色由各自属性键天然保留。
+            if let existing = attributes[.font] as? UIFont,
+               existing.fontDescriptor.symbolicTraits.contains(.traitItalic)
+            {
+                newFont = fontByUpdatingEmphasis(font, emphasis: .italic, enabled: true)
             }
             text.addAttribute(.font, value: newFont, range: runRange)
         }
     }
 
-    /// 应用 `NSParagraphStyle`：缩进、列表标记、清单悬挂缩进。
+    /// 应用 `NSParagraphStyle`：统一四类列表的悬挂缩进与制表位，不再依赖 `NSTextList` 以免空行漏绘或双符号。
     public static func makeParagraphStyle(for style: YQParagraphStyle, theme: YQEditorTheme) -> NSParagraphStyle {
         let paragraph = NSMutableParagraphStyle()
         let level = CGFloat(style.indentLevel) * theme.listIndentPerLevel
         paragraph.lineSpacing = 2
 
-        if style.listKind == .checklist {
+        if style.listKind != .none {
+            // 编号列表预留略宽的制表位（至少 28pt）以稳妥容纳两位数编号（如 `10.`）。
+            let markerGap = style.listKind == .numbered ? max(theme.listMarkerGap, 28) : theme.listMarkerGap
             paragraph.firstLineHeadIndent = level
-            paragraph.headIndent = level + theme.listMarkerGap
-            paragraph.tabStops = [NSTextTab(textAlignment: .left, location: level + theme.listMarkerGap)]
+            paragraph.headIndent = level + markerGap
+            paragraph.tabStops = [NSTextTab(textAlignment: .left, location: level + markerGap)]
         } else {
             paragraph.firstLineHeadIndent = level
             paragraph.headIndent = level
-        }
-
-        switch style.listKind {
-        case .none, .checklist:
-            break
-        case .bulleted:
-            paragraph.textLists = [NSTextList(markerFormat: .disc, options: 0)]
-        case .dashed:
-            paragraph.textLists = [NSTextList(markerFormat: .hyphen, options: 0)]
-        case .numbered:
-            paragraph.textLists = [NSTextList(markerFormat: .decimal, options: 0)]
         }
         return paragraph
     }
@@ -175,15 +199,19 @@ public enum YQParagraphEditing {
 
     public static func hasEmphasis(_ emphasis: Emphasis, in text: NSAttributedString, range: NSRange) -> Bool {
         guard range.length > 0 else { return false }
+        var hasContent = false
         var allSet = true
         text.enumerateAttributes(in: range, options: []) { attributes, _, stop in
-            if attributes[.attachment] != nil { return }
+            if attributes[.attachment] != nil || attributes[YQTextAttribute.listMarker] != nil {
+                return
+            }
+            hasContent = true
             if !contains(emphasis: emphasis, attributes: attributes) {
                 allSet = false
                 stop.pointee = true
             }
         }
-        return allSet
+        return hasContent && allSet
     }
 
     public static func toggle(
@@ -195,16 +223,12 @@ public enum YQParagraphEditing {
         guard range.length > 0 else { return }
         let add = !hasEmphasis(emphasis, in: text, range: range)
         text.enumerateAttributes(in: range, options: []) { attributes, runRange, _ in
-            guard attributes[.attachment] == nil else { return }
+            guard attributes[.attachment] == nil, attributes[YQTextAttribute.listMarker] == nil else { return }
             switch emphasis {
             case .bold, .italic:
                 let font = (attributes[.font] as? UIFont) ?? UIFont.systemFont(ofSize: 17)
-                let trait: UIFontDescriptor.SymbolicTraits = emphasis == .bold ? .traitBold : .traitItalic
-                var traits = font.fontDescriptor.symbolicTraits
-                if add { traits.insert(trait) } else { traits.remove(trait) }
-                if let descriptor = font.fontDescriptor.withSymbolicTraits(traits) {
-                    text.addAttribute(.font, value: UIFont(descriptor: descriptor, size: font.pointSize), range: runRange)
-                }
+                let updatedFont = fontByUpdatingEmphasis(font, emphasis: emphasis, enabled: add)
+                text.addAttribute(.font, value: updatedFont, range: runRange)
             case .underline:
                 if add {
                     text.addAttribute(
@@ -244,7 +268,8 @@ public enum YQParagraphEditing {
         for emphasis in Emphasis.allCases {
             if emphasis == .strikethrough,
                excludingDerivedChecklistStrike,
-               attributes[YQTextAttribute.checklistStrike] != nil {
+               attributes[YQTextAttribute.checklistStrike] != nil
+            {
                 continue
             }
             if contains(emphasis: emphasis, attributes: attributes) {
@@ -265,12 +290,7 @@ public enum YQParagraphEditing {
         switch emphasis {
         case .bold, .italic:
             let font = (updated[.font] as? UIFont) ?? UIFont.systemFont(ofSize: 17)
-            let trait: UIFontDescriptor.SymbolicTraits = emphasis == .bold ? .traitBold : .traitItalic
-            var traits = font.fontDescriptor.symbolicTraits
-            if enabled { traits.insert(trait) } else { traits.remove(trait) }
-            if let descriptor = font.fontDescriptor.withSymbolicTraits(traits) {
-                updated[.font] = UIFont(descriptor: descriptor, size: font.pointSize)
-            }
+            updated[.font] = fontByUpdatingEmphasis(font, emphasis: emphasis, enabled: enabled)
         case .underline:
             if enabled {
                 updated[.underlineStyle] = NSUnderlineStyle.single.rawValue
@@ -292,6 +312,42 @@ public enum YQParagraphEditing {
             }
         }
         return updated
+    }
+
+    /// 安全切换字体的粗体或斜体状态，兼容 `.semibold` 系统字体取消粗体回落到 `.regular` 的场景。
+    static func fontByUpdatingEmphasis(
+        _ font: UIFont,
+        emphasis: Emphasis,
+        enabled: Bool
+    ) -> UIFont {
+        let trait: UIFontDescriptor.SymbolicTraits = emphasis == .bold ? .traitBold : .traitItalic
+        var traits = font.fontDescriptor.symbolicTraits
+        if enabled {
+            traits.insert(trait)
+        } else {
+            traits.remove(trait)
+        }
+        if let descriptor = font.fontDescriptor.withSymbolicTraits(traits) {
+            let candidate = UIFont(descriptor: descriptor, size: font.pointSize)
+            if candidate.fontDescriptor.symbolicTraits.contains(trait) == enabled {
+                return candidate
+            }
+        }
+        // 部分带 weight 属性的 `.semibold` 系统字体仅靠 `withSymbolicTraits` 可能清不掉粗体，
+        // 显式按原字号与等宽特征重建常规体并保留斜体。
+        if emphasis == .bold, !enabled {
+            let isMonospaced = font.fontDescriptor.symbolicTraits.contains(.traitMonoSpace)
+            let regularBase: UIFont = isMonospaced
+                ? .monospacedSystemFont(ofSize: font.pointSize, weight: .regular)
+                : .systemFont(ofSize: font.pointSize, weight: .regular)
+            if traits.contains(.traitItalic),
+               let italicDescriptor = regularBase.fontDescriptor.withSymbolicTraits(.traitItalic)
+            {
+                return UIFont(descriptor: italicDescriptor, size: font.pointSize)
+            }
+            return regularBase
+        }
+        return font
     }
 
     private static func contains(emphasis: Emphasis, attributes: [NSAttributedString.Key: Any]) -> Bool {

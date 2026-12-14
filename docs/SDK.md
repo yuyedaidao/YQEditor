@@ -84,7 +84,7 @@ import YQEditor
 1. 宿主 target 的 `IPHONEOS_DEPLOYMENT_TARGET` 不低于 `26.0`。
 2. 使用 Swift 6 编译模式，或至少保证与包内并发标注兼容。
 3. 运行在 iPhone 上，不面向 iPad/macOS。
-4. 不要在本 SDK 的 `UITextView` 上再替换 `inputAccessoryView`，否则会覆盖格式工具条。
+4. 底层 `UITextView` 与工具条由 `YQTextView` 私有封装，宿主直接通过 `YQTextView` 的公开属性与 `YQTextViewDelegate` 交互即可，无需触碰底层 `inputAccessoryView` 或 `UITextViewDelegate`。
 
 ## 3. 五分钟接入（SwiftUI）
 
@@ -272,14 +272,14 @@ YQEditorView(
 
 ## 5. UIKit 接入
 
-如果宿主是 UIKit，可以直接使用 `YQEditorTextView`，它是 `UITextView` 子类。
+如果宿主是 UIKit，可以直接使用 `YQTextView`。它继承自 `UIView` 并在内部封装私有 TextKit 2 `UITextView`，通过强类型 `YQTextViewDelegate`（全部方法有默认空实现）和轻量闭包对外提供事件回调，彻底避免外部误改底层代理、文本存储或排版引擎。
 
 ```swift
 import UIKit
 import YQEditor
 
-final class EditorViewController: UIViewController {
-    private let editor = YQEditorTextView(theme: .notes)
+final class EditorViewController: UIViewController, YQTextViewDelegate {
+    private let editor = YQTextView(theme: .notes)
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -293,27 +293,27 @@ final class EditorViewController: UIViewController {
             editor.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
 
+        // 既可接入强类型协议，也可继续使用轻量闭包（二者可并存）。
+        editor.delegate = self
+
         // 载入初始文档。
         editor.setDocument(NSAttributedString(string: "开始写点什么"))
+    }
 
-        // 内容变化回调：用户输入、格式命令、撤销、清单勾选、插图都会触发。
-        editor.onTextChange = { [weak self] attributed in
-            self?.saveDraft(attributed)
-        }
+    func textView(_ textView: YQTextView, didChangeDocument document: NSAttributedString) {
+        saveDraft(document)
+    }
 
-        // 图片按钮：由宿主选择来源。
-        editor.onInsertImageRequest = { [weak self] in
-            self?.presentImagePicker()
-        }
+    func textViewDidRequestInsertImage(_ textView: YQTextView) {
+        presentImagePicker()
+    }
 
-        // 点击正文图片：宿主在后台解码原图。
-        editor.onImageTap = { [weak self] content in
-            Task {
-                let image = await Task.detached(priority: .userInitiated) {
-                    content.decodedOriginalImage()
-                }.value
-                self?.presentImage(image)
-            }
+    func textView(_ textView: YQTextView, didTapImage content: YQImageContent) {
+        Task {
+            let image = await Task.detached(priority: .userInitiated) {
+                content.decodedOriginalImage()
+            }.value
+            presentImage(image)
         }
     }
 
@@ -347,29 +347,27 @@ editor.insertImage(originalData: data)
 editor.insertImage(image)
 ```
 
-`YQEditorTextView` 的公开成员：
+`YQTextView` 的公开成员：
 
 | 成员 | 说明 |
 | --- | --- |
-| `init(theme:)` | 创建编辑器，默认主题 `.notes`。 |
-| `theme` | 运行时换肤；会重刷已有文本、字号和清单圆点。 |
-| `document` | 读写当前文档，等价于 `get/set` + `setDocument`。 |
-| `setDocument(_:)` | 载入文档并规范化段落样式，同时清空撤销栈。 |
-| `perform(_:)` | 执行 `YQEditorCommand`，作用于当前选区。 |
-| `insertImage(source:)` | 在光标处插入 `YQImageDataSource`（支持 `.file` / `.data` / `.provider`）。 |
-| `insertImage(fileURL:)` | 在光标处插入本地磁盘图片文件（推荐，按需流式读取）。 |
-| `insertImage(originalData:)` | 在光标处插入原始压缩数据，避免二次编码。 |
-| `insertImage(_:)` | 在光标处插入 `UIImage`，图片独占一段。 |
-| `onTextChange` | 文档变化回调。 |
-| `onInsertImageRequest` | 工具条图片按钮回调。 |
-| `onImageTap` | 正文图片单击回调，参数为 `YQImageContent`。 |
-| `toolbarItems` | 运行时调整工具条条目。 |
+| `init(theme:localization:)` | 创建编辑器，默认主题 `.notes`、默认系统双语本地化。 |
+| `theme` / `localization` | 运行时换肤与切换本地化文案；换肤会重刷已有文本、字号和清单圆点。 |
+| `document` / `setDocument(_:)` | 读写或载入文档并规范化段落样式，同时清空撤销栈。 |
+| `perform(_:)` | 执行 `YQEditorCommand`，作用于当前选区或零选区输入预设。 |
+| `insertImage(source:)` / `fileURL:` / `originalData:` / `_:` | 在光标处插入图片（推荐 `.file(URL)` 或 `YQImageDataSource`）。 |
+| `delegate` | 强类型 `YQTextViewDelegate` 协议，覆盖编辑生命周期、文档/状态/选区变更、插图与滚动事件。 |
+| `onTextChange` / `onStateChange` / `onFocusChange` / `onInsertImageRequest` / `onImageTap` | 轻量闭包回调，可与 `delegate` 并存使用。 |
+| `currentState` | 当前光标/选区对应的实时 `YQEditorState` 快照。 |
+| `toolbarItems` | 运行时调整工具条条目（空数组自动隐藏键盘工具条）。 |
+| `isEditable` / `isSelectable` / `selectedRange` / `scrollRangeToVisible(_:)` | 编辑开关、选区读写与滚动定位。 |
+| `textContainerInset` / `contentInset` / `contentOffset` / `setContentOffset(_:animated:)` / `contentSize` / `keyboardDismissMode` / `showsVerticalScrollIndicator` / `alwaysBounceVertical` | 安全透传的文本边距与滚动控制接口。 |
+| `becomeFirstResponder()` / `resignFirstResponder()` / `isFirstResponder` / `undoManager` | 转发至内部编辑区的焦点与撤销管理器接口。 |
 
 注意：
 
-- 在输入法组合输入期间（`markedTextRange != nil`），`perform(_:)` 和图片插入会被忽略，这是为了避免打断候选词。
+- 在输入法组合输入期间，`perform(_:)` 和图片插入会被忽略，以避免打断候选词；中文输入法提交候选词后会自动保留段落与行内样式。
 - `setDocument` 会清空撤销栈，避免撤销把上一篇文档的内容贴进来。
-- 不要在外部再设置 `inputAccessoryView`，工具条已经占用该位置。
 
 ## 6. 文档模型与编辑语义
 
@@ -497,7 +495,7 @@ editor.perform(.redo)
 
 ### 6.6 撤销与重做
 
-- `YQEditorTextView` 使用系统 `UndoManager`，支持摇一摇撤销。
+- `YQTextView` 使用系统 `UndoManager`，支持摇一摇撤销。
 - 每个格式命令、图片插入、清单勾选都会注册一条局部撤销记录，只保存受影响段落，不复制整篇文档。
 - 撤销会恢复命令执行时的选区位置。
 - `setDocument` 会清空撤销栈。
@@ -511,7 +509,7 @@ editor.perform(.redo)
 | --- | --- | --- |
 | `imageDataToInsert` 绑定 | SwiftUI + 相册原始数据 | 否，保留原始压缩字节 |
 | `imageToInsert` 绑定 | SwiftUI + 内存 `UIImage` | 是，SDK 会编码 |
-| `YQEditorTextView.insertImage(...)` | UIKit 直接调用 | 数据入口不编码，`UIImage` 入口会编码 |
+| `YQTextView.insertImage(...)` | UIKit 直接调用 | 数据入口不编码，`UIImage` 入口会编码 |
 
 行为细节：
 
@@ -839,7 +837,7 @@ public enum ImageDownsampler {
 
 ## 11. 线程与生命周期
 
-- `YQEditorTextView`、`YQEditorSession` 都标注了 `@MainActor`，必须在主线程使用。
+- `YQTextView`、`YQEditorController`、`YQEditorSession` 都标注了 `@MainActor`，必须在主线程使用。
 - 内容变化回调、图片回调都在主线程触发。
 - `YQEditorDocument` 与 `YQParagraphEditing` 没有强制 actor 隔离，但涉及 UIKit 类型（`UIFont`、`UIColor`、`NSTextAttachment`）时仍建议在主线程操作。
 - 持有 `YQEditorView` 的 SwiftUI 状态不要频繁重建身份；让 `attributedText` 保持稳定绑定即可。
@@ -899,7 +897,7 @@ public enum ImageDownsampler {
 
 ### 12.12 编辑区不能滚动
 
-不要把 `YQEditorTextView` 放进会拦截手势的父视图，也不要在它上面再叠加覆盖全屏的 `UITapGestureRecognizer`。SDK 内部的清单点击手势已经限定了只接收圆点区域。
+不要把 `YQTextView` 放进会拦截手势的父视图，也不要在它上面再叠加覆盖全屏的 `UITapGestureRecognizer`。SDK 内部的清单点击手势已经限定了只接收圆点区域。
 
 ## 13. 已知限制
 
@@ -921,7 +919,9 @@ public enum ImageDownsampler {
 | 类型 | 用途 |
 | --- | --- |
 | `YQEditorView` | SwiftUI 入口。 |
-| `YQEditorTextView` | UIKit 入口，`UITextView` 子类。 |
+| `YQTextView` | UIKit 入口（`UIView` 子类，内部封装私有 TextKit 2 `UITextView`）。 |
+| `YQTextViewDelegate` | `YQTextView` 强类型事件代理协议（全部方法有默认实现）。 |
+| `YQEditorController` | SwiftUI / UIKit 通用命令与状态控制器。 |
 | `YQEditorCommand` | 编辑命令。 |
 | `YQEditorToolbarItem` | 工具条条目。 |
 | `YQEditorTheme` | 主题配置。 |
@@ -938,7 +938,7 @@ public enum ImageDownsampler {
 ### 14.2 最小 UIKit 代码
 
 ```swift
-let editor = YQEditorTextView(theme: .notes)
+let editor = YQTextView(theme: .notes)
 editor.setDocument(try YQEditorDocument.attributedString(from: data))
 editor.onTextChange = { text in
     // 回写宿主模型或保存草稿。

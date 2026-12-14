@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// SwiftUI 入口：把 `YQEditorTextView` 包装成可绑定的编辑器，并通过 `YQEditorController` 提供完整命令控制。
+/// SwiftUI 入口：把 `YQTextView` 包装成可绑定的编辑器，并通过 `YQEditorController` 提供完整命令控制。
 public struct YQEditorView: UIViewRepresentable {
     @Binding private var attributedText: NSAttributedString
     private let controller: YQEditorController?
@@ -20,7 +20,7 @@ public struct YQEditorView: UIViewRepresentable {
         onImageTap: ((YQImageContent) -> Void)? = nil,
         toolbarItems: [YQEditorToolbarItem] = YQEditorToolbarItem.allCases
     ) {
-        self._attributedText = attributedText
+        _attributedText = attributedText
         self.controller = controller
         self.theme = theme
         self.localization = localization
@@ -33,8 +33,8 @@ public struct YQEditorView: UIViewRepresentable {
         Coordinator(self)
     }
 
-    public func makeUIView(context: Context) -> YQEditorTextView {
-        let view = YQEditorTextView(theme: theme, localization: localization)
+    public func makeUIView(context: Context) -> YQTextView {
+        let view = YQTextView(theme: theme, localization: localization)
         view.setDocument(attributedText)
         view.onTextChange = { attributed in
             context.coordinator.updateBinding(attributed)
@@ -47,7 +47,7 @@ public struct YQEditorView: UIViewRepresentable {
         return view
     }
 
-    public func updateUIView(_ uiView: YQEditorTextView, context: Context) {
+    public func updateUIView(_ uiView: YQTextView, context: Context) {
         context.coordinator.parent = self
         uiView.onInsertImageRequest = onInsertImageRequest
         uiView.onImageTap = onImageTap
@@ -70,7 +70,7 @@ public struct YQEditorView: UIViewRepresentable {
         }
     }
 
-    public static func dismantleUIView(_ uiView: YQEditorTextView, coordinator: Coordinator) {
+    public static func dismantleUIView(_ uiView: YQTextView, coordinator: Coordinator) {
         coordinator.attachedController?.detach(from: uiView)
         coordinator.attachedController = nil
     }
@@ -95,19 +95,19 @@ public struct YQEditorView: UIViewRepresentable {
 
         /// SwiftUI 可能在回写 binding 后的另一个更新周期才调用 `updateUIView`。
         /// 优先以 O(1) 引用相等判断拦截编辑器自己刚发布的快照，避免每次按键都做 O(N) 全文比对。
-        func shouldApply(_ attributed: NSAttributedString, to view: YQEditorTextView) -> Bool {
+        func shouldApply(_ attributed: NSAttributedString, to view: YQTextView) -> Bool {
             guard !isEditing else { return false }
             if let lastPublishedText {
                 if lastPublishedText === attributed {
                     return false
                 }
                 if lastPublishedText.length == attributed.length,
-                   lastPublishedText.isEqual(to: attributed) {
+                   lastPublishedText.isEqual(to: attributed)
+                {
                     return false
                 }
             }
-            return view.textStorage.length != attributed.length
-                || !view.textStorage.isEqual(to: attributed)
+            return !view.matchesDocument(attributed)
         }
     }
 }
