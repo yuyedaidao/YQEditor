@@ -32,8 +32,9 @@ public final class YQEditorSession: NSObject {
     public var theme: YQEditorTheme
     public var contentSizeCategory: UIContentSizeCategory
 
-    /// 文档完全为空（0 字符）时预设的段落样式，使新建空笔记先选「标题 / 列表 / 缩进」再打字能够生效。
-    private var emptyDocumentStyle: YQParagraphStyle = .body
+    /// 文末 0 字符空段（含 0 字符空文档与以 `\n` 结尾的末尾空行）待落盘的段落样式。
+    /// 独立托管于会话层，绝不回退借写前一个 `\n`，从而彻底避免连续空行（`\n\n`）下污染上一行空白行。
+    private var trailingEmptyParagraphStyle: YQParagraphStyle = .body
 
     /// 一次命令的局部改动：只持有受影响段落的「改动前」内容，撤销与文档总大小无关。
     struct TextEdit {
@@ -95,14 +96,22 @@ public final class YQEditorSession: NSObject {
         return storage.attribute(key, at: location, effectiveRange: effectiveRange)
     }
 
+    private func isTrailingEmptyParagraph(_ paragraph: NSRange) -> Bool {
+        paragraph.length == 0 && paragraph.location == text.length
+    }
+
     public func style(at index: Int) -> YQParagraphStyle {
-        guard text.length > 0 else { return emptyDocumentStyle }
+        guard text.length > 0 else { return trailingEmptyParagraphStyle }
+        let paragraph = YQParagraphEditing.paragraphRange(in: text, at: index)
+        if isTrailingEmptyParagraph(paragraph) {
+            return trailingEmptyParagraphStyle
+        }
         return YQParagraphEditing.style(in: text, at: index)
     }
 
-    /// 重置 0 字符空文档的预设段落样式（例如用户删光全文后回到默认正文）。
-    func resetEmptyDocumentStyle() {
-        emptyDocumentStyle = .body
+    /// 重置文末 0 字符空段的预置段落样式（例如删光全文或文末空段已输入真实字符落盘后）。
+    func resetTrailingEmptyParagraphStyle() {
+        trailingEmptyParagraphStyle = .body
     }
 
     public func hasEmphasis(_ emphasis: YQParagraphEditing.Emphasis, in range: NSRange) -> Bool {
@@ -121,7 +130,7 @@ public final class YQEditorSession: NSObject {
     // MARK: - 文档载入
 
     public func setDocument(_ attributedString: NSAttributedString) {
-        emptyDocumentStyle = .body
+        trailingEmptyParagraphStyle = .body
         performStorageEdit {
             text.setAttributedString(attributedString)
             normalizeInternal()
@@ -130,7 +139,7 @@ public final class YQEditorSession: NSObject {
 
     /// 用外部内容原地替换文档，不做规范化（避免打断输入与 IME）。
     public func setDocumentWithoutNormalizing(_ attributedString: NSAttributedString) {
-        emptyDocumentStyle = .body
+        trailingEmptyParagraphStyle = .body
         performStorageEdit {
             text.setAttributedString(attributedString)
         }
@@ -165,13 +174,18 @@ public final class YQEditorSession: NSObject {
     // MARK: - 段落命令
 
     public func setTextStyle(_ textStyle: YQParagraphStyle.TextStyle, in range: NSRange) {
-        if text.length == 0 {
-            emptyDocumentStyle.textStyle = textStyle
+        let initialParagraphs = YQParagraphEditing.paragraphRanges(in: text, intersecting: range)
+        if text.length == 0 || (initialParagraphs.count == 1 && isTrailingEmptyParagraph(initialParagraphs[0])) {
+            trailingEmptyParagraphStyle.textStyle = textStyle
             lastEdit = nil
             return
         }
         performChange(in: range) { session in
             for paragraph in YQParagraphEditing.paragraphRanges(in: session.text, intersecting: range) {
+                if session.isTrailingEmptyParagraph(paragraph) {
+                    session.trailingEmptyParagraphStyle.textStyle = textStyle
+                    continue
+                }
                 var style = session.style(at: paragraph.location)
                 style.textStyle = textStyle
                 session.apply(style, to: paragraph)
@@ -187,40 +201,60 @@ public final class YQEditorSession: NSObject {
     }
 
     /// 点击同一列表类型即取消列表；所有 4 类列表均使用显式前缀标记（`•\t`、`–\t`、`1.\t`、`[○]\t`），
-    /// 空文档点击列表会立即插入前缀并让光标右移，编号列表自动按缩进层级重算。
+    /// 空文档与文末空段点击列表会先插入前缀再写入段落样式，绝不回退污染前一个 `\n`。
     public func setList(_ listKind: YQParagraphStyle.ListKind, in range: NSRange) {
-        if text.length == 0 {
-            if listKind == .none || emptyDocumentStyle.listKind == listKind {
-                emptyDocumentStyle.listKind = .none
-                emptyDocumentStyle.checklistState = nil
-                lastEdit = nil
-                return
-            }
-            performChange(in: NSRange(location: 0, length: 0), expandingNumberedList: true) { session in
-                var style = session.emptyDocumentStyle
-                style.listKind = listKind
-                style.checklistState = listKind == .checklist ? .unchecked : nil
-                session.emptyDocumentStyle = .body
-                session.syncListMarker(style: style, in: NSRange(location: 0, length: 0))
-                session.renumberNumberedLists()
-            }
+        let initialParagraphs = YQParagraphEditing.paragraphRanges(in: text, intersecting: range)
+        let isOnlyTrailingEmpty = text.length == 0
+            || (initialParagraphs.count == 1 && isTrailingEmptyParagraph(initialParagraphs[0]))
+        if isOnlyTrailingEmpty, listKind == .none || trailingEmptyParagraphStyle.listKind == listKind {
+            trailingEmptyParagraphStyle.listKind = .none
+            trailingEmptyParagraphStyle.checklistState = nil
+            lastEdit = nil
             return
         }
+
         performChange(in: range, expandingNumberedList: true) { session in
             let paragraphs = YQParagraphEditing.paragraphRanges(in: session.text, intersecting: range)
             let isRemoving = paragraphs.first.map { session.style(at: $0.location).listKind == listKind } ?? false
             let effective: YQParagraphStyle.ListKind = isRemoving ? .none : listKind
 
             for paragraph in paragraphs.reversed() {
+                let wasTrailingEmpty = session.isTrailingEmptyParagraph(paragraph)
                 var style = session.style(at: paragraph.location)
                 style.listKind = effective
                 style.checklistState = effective == .checklist ? (style.checklistState ?? .unchecked) : nil
-                session.apply(style, to: paragraph)
-                session.syncListMarker(style: style, in: paragraph)
+
+                if effective == .none {
+                    session.removeListMarker(in: session.safeRange(paragraph))
+                    if session.text.length == 0 || paragraph.location >= session.text.length {
+                        session.trailingEmptyParagraphStyle = style
+                    } else {
+                        let updatedParagraph = YQParagraphEditing.paragraphRange(
+                            in: session.text,
+                            at: min(paragraph.location, session.text.length)
+                        )
+                        if session.isTrailingEmptyParagraph(updatedParagraph) {
+                            session.trailingEmptyParagraphStyle = style
+                        } else {
+                            session.apply(style, to: updatedParagraph)
+                        }
+                    }
+                } else {
+                    if wasTrailingEmpty {
+                        session.trailingEmptyParagraphStyle = .body
+                    }
+                    // 先插入可见列表前缀使空段拥有真实字符，再应用段落样式，杜绝污染前一段空白行。
+                    session.syncListMarker(style: style, in: paragraph)
+                    let refreshedParagraph = YQParagraphEditing.paragraphRange(
+                        in: session.text,
+                        at: min(paragraph.location, max(session.text.length - 1, 0))
+                    )
+                    session.apply(style, to: refreshedParagraph)
+                }
             }
             if session.text.length == 0 {
-                session.emptyDocumentStyle.listKind = .none
-                session.emptyDocumentStyle.checklistState = nil
+                session.trailingEmptyParagraphStyle.listKind = .none
+                session.trailingEmptyParagraphStyle.checklistState = nil
             } else {
                 session.renumberNumberedLists()
             }
@@ -254,14 +288,20 @@ public final class YQEditorSession: NSObject {
     }
 
     public func indent(delta: Int, in range: NSRange) {
-        if text.length == 0 {
-            let target = min(max(emptyDocumentStyle.indentLevel + delta, 0), YQParagraphStyle.maxIndentLevel)
-            emptyDocumentStyle.indentLevel = target
+        let initialParagraphs = YQParagraphEditing.paragraphRanges(in: text, intersecting: range)
+        if text.length == 0 || (initialParagraphs.count == 1 && isTrailingEmptyParagraph(initialParagraphs[0])) {
+            let target = min(max(trailingEmptyParagraphStyle.indentLevel + delta, 0), YQParagraphStyle.maxIndentLevel)
+            trailingEmptyParagraphStyle.indentLevel = target
             lastEdit = nil
             return
         }
         performChange(in: range, expandingNumberedList: true) { session in
             for paragraph in YQParagraphEditing.paragraphRanges(in: session.text, intersecting: range) {
+                if session.isTrailingEmptyParagraph(paragraph) {
+                    let target = min(max(session.trailingEmptyParagraphStyle.indentLevel + delta, 0), YQParagraphStyle.maxIndentLevel)
+                    session.trailingEmptyParagraphStyle.indentLevel = target
+                    continue
+                }
                 var style = session.style(at: paragraph.location)
                 let target = min(max(style.indentLevel + delta, 0), YQParagraphStyle.maxIndentLevel)
                 guard target != style.indentLevel else { continue }
@@ -294,12 +334,12 @@ public final class YQEditorSession: NSObject {
         performStorageEdit {
             let safe = safeRange(range)
             if text.length == 0 {
-                if emptyDocumentStyle.listKind != .none {
-                    if emptyDocumentStyle.indentLevel > 0 {
-                        emptyDocumentStyle.indentLevel -= 1
+                if trailingEmptyParagraphStyle.listKind != .none {
+                    if trailingEmptyParagraphStyle.indentLevel > 0 {
+                        trailingEmptyParagraphStyle.indentLevel -= 1
                     } else {
-                        emptyDocumentStyle.listKind = .none
-                        emptyDocumentStyle.checklistState = nil
+                        trailingEmptyParagraphStyle.listKind = .none
+                        trailingEmptyParagraphStyle.checklistState = nil
                     }
                     lastEdit = nil
                     return 0
@@ -334,14 +374,26 @@ public final class YQEditorSession: NSObject {
                     updated.listKind = .none
                     updated.checklistState = nil
                     removeListMarker(in: safeRange(paragraph))
-                    if text.length == 0 {
-                        emptyDocumentStyle = updated
+                    if text.length == 0 || paragraph.location >= text.length {
+                        trailingEmptyParagraphStyle = updated
+                        if text.length > 0 {
+                            renumberNumberedLists()
+                            let updatedScope = NSRange(
+                                location: scope.location,
+                                length: max(scope.length + text.length - lengthBefore, 0)
+                            )
+                            applyChecklistDecoration(in: updatedScope)
+                        }
                     } else {
                         let updatedParagraph = YQParagraphEditing.paragraphRange(
                             in: text,
                             at: min(paragraph.location, text.length)
                         )
-                        apply(updated, to: updatedParagraph)
+                        if isTrailingEmptyParagraph(updatedParagraph) {
+                            trailingEmptyParagraphStyle = updated
+                        } else {
+                            apply(updated, to: updatedParagraph)
+                        }
                         renumberNumberedLists()
                         let updatedScope = NSRange(
                             location: scope.location,
@@ -367,7 +419,11 @@ public final class YQEditorSession: NSObject {
                 return safe.location == paragraphEnd
             }()
 
-            text.replaceCharacters(in: safe, with: "\n")
+            // 显式为新插入的换行符写入当前段落样式，防止连续空行误继承前一段的列表或标题属性。
+            text.replaceCharacters(
+                in: safe,
+                with: NSAttributedString(string: "\n", attributes: newlineAttributes(for: current))
+            )
             let caret = safe.location + 1
             let newParagraph = YQParagraphEditing.paragraphRange(in: text, at: caret)
 
@@ -375,8 +431,13 @@ public final class YQEditorSession: NSObject {
             if current.listKind != .none {
                 var continuation = current
                 continuation.checklistState = current.listKind == .checklist ? .unchecked : nil
-                apply(continuation, to: newParagraph)
+                trailingEmptyParagraphStyle = .body
                 let inserted = ensureListMarker(in: newParagraph, style: continuation)
+                let refreshedForApply = YQParagraphEditing.paragraphRange(
+                    in: text,
+                    at: min(caret, max(text.length - 1, 0))
+                )
+                apply(continuation, to: refreshedForApply)
                 renumberNumberedLists()
                 let refreshedNewParagraph = YQParagraphEditing.paragraphRange(in: text, at: min(caret, text.length))
                 let actualMarkerLength = YQParagraphEditing.listMarkerLength(in: text, paragraph: refreshedNewParagraph)
@@ -392,17 +453,23 @@ public final class YQEditorSession: NSObject {
                 // 标题/小标题/副标题在行尾按回车：新段落自动回落正文样式。
                 var bodyStyle = current
                 bodyStyle.textStyle = .body
-                apply(bodyStyle, to: newParagraph)
-                let target = YQParagraphEditing.writableRange(for: safeRange(newParagraph), in: text)
-                if target.length > 0 {
-                    YQParagraphEditing.applyFont(
-                        .body,
-                        to: text,
-                        range: target,
-                        theme: theme,
-                        contentSizeCategory: contentSizeCategory
-                    )
+                if isTrailingEmptyParagraph(newParagraph) {
+                    trailingEmptyParagraphStyle = bodyStyle
+                } else {
+                    apply(bodyStyle, to: newParagraph)
+                    let target = YQParagraphEditing.writableRange(for: safeRange(newParagraph), in: text)
+                    if target.length > 0 {
+                        YQParagraphEditing.applyFont(
+                            .body,
+                            to: text,
+                            range: target,
+                            theme: theme,
+                            contentSizeCategory: contentSizeCategory
+                        )
+                    }
                 }
+            } else if isTrailingEmptyParagraph(newParagraph) {
+                trailingEmptyParagraphStyle = current
             }
             recordEdit(scope: scope, beforeText: beforeText, lengthBefore: lengthBefore)
             return result
@@ -437,11 +504,23 @@ public final class YQEditorSession: NSObject {
             removeListMarker(in: safeRange(paragraph))
             current.listKind = .none
             current.checklistState = nil
-            if text.length == 0 {
-                emptyDocumentStyle = current
+            if text.length == 0 || paragraph.location >= text.length {
+                trailingEmptyParagraphStyle = current
+                if text.length > 0 {
+                    renumberNumberedLists()
+                    let updatedScope = NSRange(
+                        location: scope.location,
+                        length: max(scope.length + text.length - lengthBefore, 0)
+                    )
+                    applyChecklistDecoration(in: updatedScope)
+                }
             } else {
                 let updatedParagraph = YQParagraphEditing.paragraphRange(in: text, at: min(paragraph.location, text.length))
-                apply(current, to: updatedParagraph)
+                if isTrailingEmptyParagraph(updatedParagraph) {
+                    trailingEmptyParagraphStyle = current
+                } else {
+                    apply(current, to: updatedParagraph)
+                }
                 renumberNumberedLists()
                 let updatedScope = NSRange(
                     location: scope.location,
@@ -636,9 +715,19 @@ public final class YQEditorSession: NSObject {
 
     /// 撤销/重做专用：把一段内容原地换回此前记录的样子（内容已是规范化结果，不再 normalize）。
     public func replace(_ range: NSRange, with attributedString: NSAttributedString) {
+        trailingEmptyParagraphStyle = .body
         performStorageEdit {
             text.replaceCharacters(in: safeRange(range), with: attributedString)
         }
+    }
+
+    private func newlineAttributes(for style: YQParagraphStyle) -> [NSAttributedString.Key: Any] {
+        [
+            YQTextAttribute.paragraphStyle: style.encoded,
+            .paragraphStyle: YQParagraphEditing.makeParagraphStyle(for: style, theme: theme),
+            .font: theme.font(for: style.textStyle, contentSizeCategory: contentSizeCategory),
+            .foregroundColor: theme.textColor,
+        ]
     }
 
     // MARK: - 内部

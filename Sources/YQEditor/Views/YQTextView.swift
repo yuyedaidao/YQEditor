@@ -662,14 +662,15 @@ public final class YQTextView: UIView {
 
         if textStorage.length > 0 {
             let paragraph = YQParagraphEditing.paragraphRange(in: textStorage, at: selection.location)
-            // 优先从段落内继承真实的 NSParagraphStyle（如共享的编号列表 NSTextList）。
-            let styleProbe = min(paragraph.location, textStorage.length - 1)
-            let paragraphAttrs = textStorage.attributes(at: styleProbe, effectiveRange: nil)
-            if let paragraphStyle = paragraphAttrs[.paragraphStyle] {
-                attributes[.paragraphStyle] = paragraphStyle
-            }
-            if let encoded = paragraphAttrs[YQTextAttribute.paragraphStyle] {
-                attributes[YQTextAttribute.paragraphStyle] = encoded
+            // 仅当段落包含实体字符时才继承其真实属性；文末 0 字符空段完全以 session.style(at:) 托管值为准。
+            if paragraph.length > 0, paragraph.location < textStorage.length {
+                let paragraphAttrs = textStorage.attributes(at: paragraph.location, effectiveRange: nil)
+                if let paragraphStyle = paragraphAttrs[.paragraphStyle] {
+                    attributes[.paragraphStyle] = paragraphStyle
+                }
+                if let encoded = paragraphAttrs[YQTextAttribute.paragraphStyle] {
+                    attributes[YQTextAttribute.paragraphStyle] = encoded
+                }
             }
 
             // 探测参考字符的行内样式：优先取光标前一个组成字符序列，跳过附件与所有列表前缀。
@@ -1709,10 +1710,14 @@ public final class YQTextView: UIView {
                 backingTextView.selectedRange = clamped
             }
             isSyncing = false
+            // 若文末空段刚刚输入了真实字符变为非空段，重置已落盘的文末空段样式，避免残留给后续新行。
+            if !(textStorage.string as NSString).hasSuffix("\n") {
+                session.resetTrailingEmptyParagraphStyle()
+            }
             // UIKit 在 insertText 后会自动从 typingAttributes 剥离自定义段落属性，立即重新同步。
             updateTypingAttributes()
         } else {
-            session.resetEmptyDocumentStyle()
+            session.resetTrailingEmptyParagraphStyle()
             updateTypingAttributes()
         }
         // `session` 直接共享 `textStorage`，用户输入后无需再做任何全量同步拷贝。

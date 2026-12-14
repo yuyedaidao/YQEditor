@@ -1398,6 +1398,39 @@ final class EditorViewTests: XCTestCase {
         )
     }
 
+    func testBulletedTripleReturnThenNumberedInEditorViewShowsOnlyNumberOneAndSupportsUndo() throws {
+        let (view, undoManager) = makeView("")
+        let internalDelegate = try XCTUnwrap(view.textView.delegate)
+
+        grouped(undoManager) { view.perform(.setList(.bulleted)) }
+        view.textView.insertText("内容")
+        XCTAssertEqual(view.textStorage.string, "•\t内容")
+
+        // 连续三次真实代理回车。
+        for _ in 0 ..< 3 {
+            grouped(undoManager) {
+                _ = internalDelegate.textView?(
+                    view.textView,
+                    shouldChangeTextIn: view.selectedRange,
+                    replacementText: "\n"
+                )
+            }
+        }
+        XCTAssertEqual(view.textStorage.string, "•\t内容\n\n")
+        XCTAssertEqual(view.currentState.listKind, .none)
+
+        // 选中编号：仅显示一个 1.\t，光标位于 1.\t 之后。
+        grouped(undoManager) { view.perform(.setList(.numbered)) }
+        XCTAssertEqual(view.textStorage.string, "•\t内容\n\n1.\t")
+        XCTAssertEqual(view.selectedRange, NSRange(location: view.textStorage.length, length: 0))
+        XCTAssertEqual(view.currentState.listKind, .numbered)
+
+        // 撤销应干净还原回连续空行，不留任何多余编号。
+        undoManager.undo()
+        XCTAssertEqual(view.textStorage.string, "•\t内容\n\n")
+        XCTAssertEqual(view.currentState.listKind, .none)
+    }
+
     private func imageAttachment(in view: YQTextView) -> ImageAttachment? {
         var result: ImageAttachment?
         view.textStorage.enumerateAttribute(

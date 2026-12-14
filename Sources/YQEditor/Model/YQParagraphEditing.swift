@@ -103,27 +103,28 @@ public enum YQParagraphEditing {
         return length
     }
 
-    /// 段落样式以「段落起点」为准：段尾换行承载的是下一段（空段）的样式。
+    /// 段落样式以「段落起点」为准；文末 0 字符空段在纯 `NSAttributedString` 层无实体字符，默认返回 `.body`
+    /// （运行期由 `YQEditorSession.trailingEmptyParagraphStyle` 独立托管，绝不回读前一个空行的唯一 `\n`）。
     public static func style(in text: NSAttributedString, at index: Int) -> YQParagraphStyle {
         guard text.length > 0 else { return .body }
         let paragraph = paragraphRange(in: text, at: index)
-        let location = min(paragraph.location, text.length - 1)
-        guard let encoded = text.attribute(YQTextAttribute.paragraphStyle, at: location, effectiveRange: nil) as? String
+        guard paragraph.length > 0, paragraph.location < text.length else { return .body }
+        guard let encoded = text.attribute(YQTextAttribute.paragraphStyle, at: paragraph.location, effectiveRange: nil) as? String
         else { return .body }
         return YQParagraphStyle(encoded: encoded)
     }
 
     // MARK: - 写入
 
-    /// 段落属性的写入范围：不含段尾换行（换行不承载本段样式）；
-    /// 空段落（含文末空段）没有字符可写，改写到它前面的那个换行上。
+    /// 段落属性的写入范围：不含段尾换行（换行不承载下一段样式）；
+    /// 文末 0 字符空段返回空范围（`length == 0`），严禁回退借写前一个 `\n` 以免污染上一行空白行。
     public static func writableRange(for paragraph: NSRange, in text: NSAttributedString) -> NSRange {
         let length = text.length
         guard length > 0 else { return NSRange(location: 0, length: 0) }
         let start = min(max(paragraph.location, 0), length)
         let end = min(max(paragraph.location + paragraph.length, 0), length)
         guard end > start else {
-            return NSRange(location: max(start - 1, 0), length: 1)
+            return NSRange(location: start, length: 0)
         }
         var truncated = end
         if truncated - start > 1, (text.string as NSString).character(at: truncated - 1) == 0x0A {

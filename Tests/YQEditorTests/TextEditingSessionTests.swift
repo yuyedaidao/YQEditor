@@ -620,4 +620,63 @@ final class TextEditingSessionTests: XCTestCase {
         }
         XCTAssertTrue(color(reloaded.text, at: 0)?.isEqual(UIColor.systemTeal) == true, "RTFD 往返应同时保留自定义文字颜色")
     }
+
+    func testBulletedTripleNewlineThenNumberedCreatesSingleItemWithoutPollutingBlankLine() {
+        let session = makeSession("内容")
+        session.setList(.bulleted, in: NSRange(location: 0, length: 2))
+        XCTAssertEqual(session.text.string, "•\t内容")
+
+        // 第 1 次回车：延续项目符号列表。
+        let caret1 = session.insertNewline(at: NSRange(location: session.text.length, length: 0))
+        XCTAssertEqual(session.text.string, "•\t内容\n•\t")
+
+        // 第 2 次回车：取消项目符号，停在第 2 段文末空段。
+        let caret2 = session.insertNewline(at: NSRange(location: caret1, length: 0))
+        XCTAssertEqual(session.text.string, "•\t内容\n")
+        XCTAssertEqual(session.style(at: caret2).listKind, .none)
+
+        // 第 3 次回车：插入空白行，停在第 3 段文末空段。
+        let caret3 = session.insertNewline(at: NSRange(location: caret2, length: 0))
+        XCTAssertEqual(session.text.string, "•\t内容\n\n")
+        XCTAssertEqual(session.style(at: caret3).listKind, .none)
+
+        // 第 3 段选中编号：只能出现 1.\t，绝不能污染第 2 段空白行生成 1. 和 2.。
+        session.setList(.numbered, in: NSRange(location: caret3, length: 0))
+        XCTAssertEqual(
+            session.text.string,
+            "•\t内容\n\n1.\t",
+            "三次回车后选中编号必须只在当前行生成 1.，不得把上一行空白行误染成编号列表"
+        )
+        let paragraphs = YQParagraphEditing.paragraphRanges(in: session.text)
+        XCTAssertEqual(paragraphs.count, 3)
+        XCTAssertEqual(session.style(at: paragraphs[0].location).listKind, .bulleted)
+        XCTAssertEqual(session.style(at: paragraphs[1].location).listKind, .none)
+        XCTAssertEqual(session.style(at: paragraphs[2].location).listKind, .numbered)
+    }
+
+    func testTrailingEmptyLineAfterBlankLineFormatsIndependentlyForAllListsAndTitle() {
+        for listKind in [YQParagraphStyle.ListKind.bulleted, .dashed, .numbered, .checklist] {
+            let session = makeSession("正文\n\n")
+            let blankLineLocation = 3
+            let trailingEmptyLocation = session.text.length
+
+            session.setList(listKind, in: NSRange(location: trailingEmptyLocation, length: 0))
+            XCTAssertEqual(
+                session.style(at: blankLineLocation).listKind,
+                .none,
+                "连续空行末尾切为 \(listKind) 不得污染上一行空白行"
+            )
+            XCTAssertEqual(session.style(at: trailingEmptyLocation).listKind, listKind)
+        }
+
+        // 连续空行末尾切标题与缩进同样不得污染上一行空白行。
+        let titleSession = makeSession("正文\n\n")
+        let end = titleSession.text.length
+        titleSession.setTextStyle(.title, in: NSRange(location: end, length: 0))
+        titleSession.indent(delta: 2, in: NSRange(location: end, length: 0))
+        XCTAssertEqual(titleSession.style(at: end).textStyle, .title)
+        XCTAssertEqual(titleSession.style(at: end).indentLevel, 2)
+        XCTAssertEqual(titleSession.style(at: 3).textStyle, .body, "上一行空白行不得被污染为标题")
+        XCTAssertEqual(titleSession.style(at: 3).indentLevel, 0, "上一行空白行不得被污染缩进")
+    }
 }
