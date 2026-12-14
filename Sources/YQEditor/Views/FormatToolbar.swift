@@ -33,6 +33,13 @@ final class FormatToolbar: UIToolbar {
     private var currentItems: [YQEditorToolbarItem] = []
     private var lastState = YQEditorState()
 
+    /// 仅供模块内单测校验可见列表菜单的实时同步触发时机。
+    var onListsMenuDidSync: ((YQParagraphStyle.ListKind) -> Void)?
+
+    private static let listsMenuIdentifier = UIMenu.Identifier("com.yq.editor.toolbar.lists")
+    private static let listsNoneSectionIdentifier = UIMenu.Identifier("com.yq.editor.toolbar.lists.noneSection")
+    private static let listsKindsSectionIdentifier = UIMenu.Identifier("com.yq.editor.toolbar.lists.kindsSection")
+
     /// 仅供模块内单测校验去重后的实际按钮条目顺序。
     var displayedItems: [YQEditorToolbarItem] {
         currentItems
@@ -146,6 +153,7 @@ final class FormatToolbar: UIToolbar {
     }
 
     func update(state: YQEditorState) {
+        let previousListKind = lastState.listKind
         lastState = state
         // 不用 `isSelected` 表选中态：iOS 26 会给工具条上的选中按钮铺一块实心色块，
         // 而参考图只是图标本身变金色，所以只改 tintColor。
@@ -159,6 +167,9 @@ final class FormatToolbar: UIToolbar {
         buttons[.lists]?.tintColor = usesMarker ? selectionTintColor : .label
         buttons[.undo]?.isEnabled = state.canUndo
         buttons[.redo]?.isEnabled = state.canRedo
+        if previousListKind != state.listKind {
+            syncVisibleListsMenu(for: state.listKind)
+        }
     }
 
     private func makeButton(for item: YQEditorToolbarItem) -> UIButton {
@@ -210,16 +221,101 @@ final class FormatToolbar: UIToolbar {
         }
     }
 
-    private func makeListsMenu() -> UIMenu {
-        let kinds: [(YQParagraphStyle.ListKind, String)] = [
-            (.bulleted, localization.bulleted),
-            (.dashed, localization.dashed),
-            (.numbered, localization.numbered),
-            (.none, localization.noList),
+    func makeListsMenu() -> UIMenu {
+        UIMenu(
+            title: "",
+            identifier: Self.listsMenuIdentifier,
+            children: [
+                UIDeferredMenuElement.uncached { [weak self] completion in
+                    guard let self else {
+                        completion([])
+                        return
+                    }
+                    completion(self.makeListsMenuElements(for: self.lastState.listKind))
+                },
+            ]
+        )
+    }
+
+    /// 构建已求值的具体列表菜单（与 `makeListsMenu()` 共享同一根标识符），
+    /// 供 `updateVisibleMenu` 在菜单展开期间零闪烁原位替换。
+    func makeResolvedListsMenu(for activeKind: YQParagraphStyle.ListKind) -> UIMenu {
+        UIMenu(
+            title: "",
+            identifier: Self.listsMenuIdentifier,
+            children: makeListsMenuElements(for: activeKind)
+        )
+    }
+
+    /// 当光标段落列表样式变化时，原位刷新当前已展开在屏幕上的列表菜单。
+    private func syncVisibleListsMenu(for activeKind: YQParagraphStyle.ListKind) {
+        guard let listButton = buttons[.lists] else { return }
+        listButton.contextMenuInteraction?.updateVisibleMenu { [weak self] currentMenu in
+            guard let self else { return currentMenu }
+            EditorLogger.editor.debug(
+                "实时刷新已展开列表菜单（listKind=\(activeKind.rawValue, privacy: .public)）"
+            )
+            return self.makeResolvedListsMenu(for: activeKind)
+        }
+        onListsMenuDidSync?(activeKind)
+    }
+
+    private static func listActionIdentifier(for kind: YQParagraphStyle.ListKind) -> UIAction.Identifier {
+        UIAction.Identifier("com.yq.editor.toolbar.lists.\(kind.rawValue)")
+    }
+
+    /// 构建列表弹出菜单元素：
+    /// - 仅在当前段落已处于项目符号/短划线/编号列表时，在顶部显示独立「无」分组与分隔线；
+    /// - 每个列表项附带 SF Symbol 图标与动态选中对勾；点击已勾选的当前列表项保持不变。
+    func makeListsMenuElements(for activeKind: YQParagraphStyle.ListKind) -> [UIMenuElement] {
+        var sections: [UIMenuElement] = []
+        let hasActiveMarkerList = activeKind == .bulleted || activeKind == .dashed || activeKind == .numbered
+
+        if hasActiveMarkerList {
+            let clearAction = UIAction(
+                title: localization.noList,
+                identifier: Self.listActionIdentifier(for: .none),
+                state: .off
+            ) { [weak self] _ in
+                self?.onCommand?(.setList(.none))
+            }
+            sections.append(
+                UIMenu(
+                    title: "",
+                    identifier: Self.listsNoneSectionIdentifier,
+                    options: .displayInline,
+                    children: [clearAction]
+                )
+            )
+        }
+
+        let items: [(YQParagraphStyle.ListKind, String, String)] = [
+            (.bulleted, localization.bulleted, "list.bullet"),
+            (.dashed, localization.dashed, "list.dash"),
+            (.numbered, localization.numbered, "list.number"),
         ]
-        return UIMenu(children: kinds.map { kind, title in
-            UIAction(title: title) { [weak self] _ in self?.onCommand?(.setList(kind)) }
-        })
+        let listActions = items.map { kind, title, symbolName in
+            UIAction(
+                title: title,
+                image: UIImage(systemName: symbolName),
+                identifier: Self.listActionIdentifier(for: kind),
+                state: activeKind == kind ? .on : .off
+            ) { [weak self] _ in
+                guard let self else { return }
+                // 点击已勾选的当前列表项保持不变，取消列表请点击顶部「无」。
+                guard self.lastState.listKind != kind else { return }
+                self.onCommand?(.setList(kind))
+            }
+        }
+        sections.append(
+            UIMenu(
+                title: "",
+                identifier: Self.listsKindsSectionIdentifier,
+                options: .displayInline,
+                children: listActions
+            )
+        )
+        return sections
     }
 
     @objc private func handleShowFormatPanel() {

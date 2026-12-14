@@ -60,9 +60,9 @@ public struct YQEditorLocalization: Sendable, Equatable {
         self.subheading = subheading ?? Self.localized("editor.style.subheading", fallback: "副标题")
         self.body = body ?? Self.localized("editor.style.body", fallback: "正文")
         self.monospaced = monospaced ?? Self.localized("editor.style.monospaced", fallback: "等宽样式")
-        self.bulleted = bulleted ?? Self.localized("editor.list.bulleted", fallback: "项目符号列表")
-        self.dashed = dashed ?? Self.localized("editor.list.dashed", fallback: "短划线列表")
-        self.numbered = numbered ?? Self.localized("editor.list.numbered", fallback: "编号列表")
+        self.bulleted = bulleted ?? Self.localized("editor.list.bulleted", fallback: "项目符号")
+        self.dashed = dashed ?? Self.localized("editor.list.dashed", fallback: "短划线")
+        self.numbered = numbered ?? Self.localized("editor.list.numbered", fallback: "编号")
         self.checklist = checklist ?? Self.localized("editor.list.checklist", fallback: "核对清单")
         self.lists = lists ?? Self.localized("editor.list.lists", fallback: "列表")
         self.noList = noList ?? Self.localized("editor.list.none", fallback: "无")
@@ -97,9 +97,9 @@ public struct YQEditorLocalization: Sendable, Equatable {
             subheading: localized("editor.style.subheading", fallback: "副标题", bundle: bundle),
             body: localized("editor.style.body", fallback: "正文", bundle: bundle),
             monospaced: localized("editor.style.monospaced", fallback: "等宽样式", bundle: bundle),
-            bulleted: localized("editor.list.bulleted", fallback: "项目符号列表", bundle: bundle),
-            dashed: localized("editor.list.dashed", fallback: "短划线列表", bundle: bundle),
-            numbered: localized("editor.list.numbered", fallback: "编号列表", bundle: bundle),
+            bulleted: localized("editor.list.bulleted", fallback: "项目符号", bundle: bundle),
+            dashed: localized("editor.list.dashed", fallback: "短划线", bundle: bundle),
+            numbered: localized("editor.list.numbered", fallback: "编号", bundle: bundle),
             checklist: localized("editor.list.checklist", fallback: "核对清单", bundle: bundle),
             lists: localized("editor.list.lists", fallback: "列表", bundle: bundle),
             noList: localized("editor.list.none", fallback: "无", bundle: bundle),

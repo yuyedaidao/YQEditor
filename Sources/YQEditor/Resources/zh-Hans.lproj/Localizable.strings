@@ -4,9 +4,9 @@
 "editor.style.subheading" = "副标题";
 "editor.style.body" = "正文";
 "editor.style.monospaced" = "等宽样式";
-"editor.list.bulleted" = "项目符号列表";
-"editor.list.dashed" = "短划线列表";
-"editor.list.numbered" = "编号列表";
+"editor.list.bulleted" = "项目符号";
+"editor.list.dashed" = "短划线";
+"editor.list.numbered" = "编号";
 "editor.list.checklist" = "核对清单";
 "editor.list.lists" = "列表";
 "editor.list.none" = "无";

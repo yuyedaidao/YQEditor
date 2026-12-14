@@ -4,9 +4,9 @@
 "editor.style.subheading" = "Subheading";
 "editor.style.body" = "Body";
 "editor.style.monospaced" = "Monospaced";
-"editor.list.bulleted" = "Bulleted List";
-"editor.list.dashed" = "Dashed List";
-"editor.list.numbered" = "Numbered List";
+"editor.list.bulleted" = "Bulleted";
+"editor.list.dashed" = "Dashed";
+"editor.list.numbered" = "Numbered";
 "editor.list.checklist" = "Checklist";
 "editor.list.lists" = "Lists";
 "editor.list.none" = "None";

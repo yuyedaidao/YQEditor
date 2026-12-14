@@ -45,6 +45,119 @@ final class ToolbarItemTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(weight, UIFont.Weight.semibold.rawValue - 0.01, "「格式」按钮应使用半粗体字重")
     }
 
+    func testListsMenuHidesNoneSectionWhenInactiveOrChecklist() throws {
+        let toolbar = FormatToolbar(items: [.lists], localization: .bundled(languageCode: "zh-Hans"))
+        for inactiveKind in [YQParagraphStyle.ListKind.none, .checklist] {
+            let sections = toolbar.makeListsMenuElements(for: inactiveKind)
+            XCTAssertEqual(sections.count, 1, "未激活标记列表（\(inactiveKind)）时不应显示顶部「无」分组")
+
+            let listMenu = try XCTUnwrap(sections.first as? UIMenu)
+            XCTAssertTrue(listMenu.options.contains(.displayInline))
+            let actions = listMenu.children.compactMap { $0 as? UIAction }
+            XCTAssertEqual(actions.map(\.title), ["项目符号", "短划线", "编号"])
+            for action in actions {
+                XCTAssertNotNil(action.image, "\(action.title) 必须带有左侧 SF Symbol 图标")
+                XCTAssertEqual(action.state, .off, "未激活列表时所有菜单项均不应显示对勾")
+            }
+        }
+    }
+
+    func testListsMenuShowsTopNoneSectionAndCheckmarkForActiveListKind() throws {
+        let toolbar = FormatToolbar(items: [.lists], localization: .bundled(languageCode: "zh-Hans"))
+        let cases: [(YQParagraphStyle.ListKind, String)] = [
+            (.bulleted, "项目符号"),
+            (.dashed, "短划线"),
+            (.numbered, "编号"),
+        ]
+        for (activeKind, expectedCheckedTitle) in cases {
+            let sections = toolbar.makeListsMenuElements(for: activeKind)
+            XCTAssertEqual(sections.count, 2, "激活 \(activeKind) 时应包含顶部「无」与列表项两个内联分组")
+
+            let clearMenu = try XCTUnwrap(sections[0] as? UIMenu)
+            XCTAssertTrue(clearMenu.options.contains(.displayInline))
+            let clearAction = try XCTUnwrap(clearMenu.children.first as? UIAction)
+            XCTAssertEqual(clearAction.title, "无")
+            XCTAssertNil(clearAction.image, "顶部「无」选项不应带图标")
+            XCTAssertEqual(clearAction.state, .off)
+
+            let listMenu = try XCTUnwrap(sections[1] as? UIMenu)
+            let actions = listMenu.children.compactMap { $0 as? UIAction }
+            XCTAssertEqual(actions.map(\.title), ["项目符号", "短划线", "编号"])
+            for action in actions {
+                XCTAssertNotNil(action.image)
+                XCTAssertEqual(
+                    action.state,
+                    action.title == expectedCheckedTitle ? .on : .off,
+                    "激活 \(activeKind) 时仅「\(expectedCheckedTitle)」应显示对勾"
+                )
+            }
+        }
+    }
+
+    func testListsMenuLocalizationUsesConciseNotesTitles() {
+        let chinese = YQEditorLocalization.bundled(languageCode: "zh-Hans")
+        XCTAssertEqual([chinese.noList, chinese.bulleted, chinese.dashed, chinese.numbered], ["无", "项目符号", "短划线", "编号"])
+
+        let english = YQEditorLocalization.bundled(languageCode: "en")
+        XCTAssertEqual([english.noList, english.bulleted, english.dashed, english.numbered], ["None", "Bulleted", "Dashed", "Numbered"])
+    }
+
+    func testListsMenuTappingAlreadyActiveListItemIsNoOpWhileTappingNoneClears() throws {
+        let toolbar = FormatToolbar(items: [.lists], localization: .bundled(languageCode: "zh-Hans"))
+        var received: [YQEditorCommand] = []
+        toolbar.onCommand = { received.append($0) }
+
+        var state = YQEditorState()
+        state.listKind = .bulleted
+        toolbar.update(state: state)
+
+        let sections = toolbar.makeListsMenuElements(for: .bulleted)
+        let clearMenu = try XCTUnwrap(sections[0] as? UIMenu)
+        let clearAction = try XCTUnwrap(clearMenu.children.first as? UIAction)
+        let listMenu = try XCTUnwrap(sections[1] as? UIMenu)
+        let actions = listMenu.children.compactMap { $0 as? UIAction }
+        let bulletedAction = try XCTUnwrap(actions.first { $0.title == "项目符号" })
+        let numberedAction = try XCTUnwrap(actions.first { $0.title == "编号" })
+
+        // 点击已勾选的「项目符号」应保持不变，不重复派发取消命令。
+        bulletedAction.performWithSender(nil, target: nil)
+        XCTAssertTrue(received.isEmpty, "再次点击已勾选列表项不应触发取消")
+
+        // 点击其他列表项（编号）正常切换。
+        numberedAction.performWithSender(nil, target: nil)
+        XCTAssertEqual(received, [.setList(.numbered)])
+
+        // 点击顶部「无」正常清除列表。
+        clearAction.performWithSender(nil, target: nil)
+        XCTAssertEqual(received, [.setList(.numbered), .setList(.none)])
+    }
+
+    func testListsMenuTriggersLiveSyncOnlyWhenListKindChangesAndKeepsStableIdentifiers() throws {
+        let toolbar = FormatToolbar(items: [.lists], localization: .bundled(languageCode: "zh-Hans"))
+        var syncedKinds: [YQParagraphStyle.ListKind] = []
+        toolbar.onListsMenuDidSync = { syncedKinds.append($0) }
+
+        var state = YQEditorState()
+        state.listKind = .bulleted
+        toolbar.update(state: state)
+        // 同状态再次更新（例如同一列表段内继续输入字符）不应重复触发菜单刷新。
+        toolbar.update(state: state)
+        state.listKind = .none
+        toolbar.update(state: state)
+        state.listKind = .numbered
+        toolbar.update(state: state)
+
+        XCTAssertEqual(syncedKinds, [.bulleted, .none, .numbered], "仅在 listKind 实际变化时才应触发可见菜单同步")
+
+        let deferredRoot = toolbar.makeListsMenu()
+        let activeResolved = toolbar.makeResolvedListsMenu(for: .bulleted)
+        let inactiveResolved = toolbar.makeResolvedListsMenu(for: .none)
+        XCTAssertEqual(deferredRoot.identifier, activeResolved.identifier, "动态菜单与已求值替换菜单必须共享根标识符")
+        XCTAssertEqual(activeResolved.identifier, inactiveResolved.identifier)
+        XCTAssertEqual(activeResolved.children.count, 2)
+        XCTAssertEqual(inactiveResolved.children.count, 1)
+    }
+
     private func findButton(titled title: String, in root: UIView) -> UIButton? {
         if let button = root as? UIButton, button.title(for: .normal) == title {
             return button

@@ -1326,6 +1326,47 @@ final class EditorViewTests: XCTestCase {
         XCTAssertTrue(bodyColor.isEqual(UIColor.systemRed))
     }
 
+    func testDoubleReturnExitingBulletedListLiveSyncsListsMenuAndUndoRestores() throws {
+        let (view, undoManager) = makeView("")
+        let internalDelegate = try XCTUnwrap(view.textView.delegate)
+        let toolbar = try XCTUnwrap(view.textView.inputAccessoryView as? FormatToolbar)
+
+        var syncedKinds: [YQParagraphStyle.ListKind] = []
+        toolbar.onListsMenuDidSync = { syncedKinds.append($0) }
+
+        grouped(undoManager) { view.perform(.setList(.bulleted)) }
+        view.textView.insertText("条目")
+
+        // 第一次回车：延续项目符号列表（listKind 保持 .bulleted）。
+        grouped(undoManager) {
+            _ = internalDelegate.textView?(
+                view.textView,
+                shouldChangeTextIn: view.selectedRange,
+                replacementText: "\n"
+            )
+        }
+        XCTAssertEqual(view.currentState.listKind, .bulleted)
+
+        // 第二次回车：取消项目符号列表，必须触发列表菜单实时同步回 .none。
+        grouped(undoManager) {
+            _ = internalDelegate.textView?(
+                view.textView,
+                shouldChangeTextIn: view.selectedRange,
+                replacementText: "\n"
+            )
+        }
+        XCTAssertEqual(view.currentState.listKind, .none)
+        XCTAssertEqual(syncedKinds, [.bulleted, .none], "双回车取消列表后必须触发列表菜单实时同步")
+
+        let menuAfterExit = toolbar.makeResolvedListsMenu(for: view.currentState.listKind)
+        XCTAssertEqual(menuAfterExit.children.count, 1, "取消列表后菜单必须移除顶部「无」分组")
+
+        // 撤销回到空项目符号项：菜单应实时恢复回 .bulleted。
+        undoManager.undo()
+        XCTAssertEqual(view.currentState.listKind, .bulleted)
+        XCTAssertEqual(syncedKinds, [.bulleted, .none, .bulleted], "撤销恢复列表时菜单也必须实时同步")
+    }
+
     private func imageAttachment(in view: YQTextView) -> ImageAttachment? {
         var result: ImageAttachment?
         view.textStorage.enumerateAttribute(
